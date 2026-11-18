@@ -3,7 +3,7 @@
 > AstrBot ↔ **Alkaid0 Coding Agent** 中继插件：把 AstrBot 的「Agent 执行器」接到 alkaid0 上，
 > 走 **ACP（Agent Client Protocol）v2 over WebSocket**。
 
-当前版本（v0.5.0）做了这些事：
+当前版本（v0.5.1）做了这些事：
 
 1. **注册执行器**：启动时用前置插件 librunner 注册名为 `alkaid0` 的执行器 ——
    在 WebUI「AI → Agent 执行方式」里选中它，群消息就交给 alkaid0 处理；
