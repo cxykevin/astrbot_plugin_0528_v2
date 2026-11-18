@@ -2035,6 +2035,47 @@ async def alkaid0_checks():
         quote_mod.quote_context(same_text_event, was_sent=lambda mid: False)
         == ("", ()),
     )
+
+    # 官方文档示例 3：message_type=103，msg_elements 的元素没有 id，
+    # 引用索引在 message_scene.ext 的 ref_msg_idx 里。
+    doc_quote_event = FakeEvent(
+        group_id="883", session_id="883", platform="qq_official", message_id="qo-5"
+    )
+    doc_quote_event.message_obj.raw_message = SimpleNamespace(
+        message_type=103,
+        msg_elements=[{"content": "=== 消息 1 ===\n[消息内容] 今天的学习计划已完成"}],
+        message_scene=SimpleNamespace(
+            ext=["msg_idx=REFIDX_x==", "ref_msg_idx=TMP_yyy"]
+        ),
+    )
+    doc_text, doc_images = quote_mod.quote_context(
+        doc_quote_event, was_sent=lambda mid: False
+    )
+    check(
+        "引用消息：QQ 官方 103 消息没有元素 ID 时也补，ref_msg_idx 当去重键",
+        "今天的学习计划已完成" in doc_text and doc_images == (),
+        repr(doc_text),
+    )
+    check(
+        "引用消息：QQ 官方 ref_msg_idx 已经发过时跳过",
+        quote_mod.quote_context(
+            doc_quote_event, was_sent=lambda mid: mid == "TMP_yyy"
+        )
+        == ("", ()),
+    )
+
+    bare_quote_event = FakeEvent(
+        group_id="884", session_id="884", platform="qq_official", message_id="qo-6"
+    )
+    bare_quote_event.message_obj.raw_message = SimpleNamespace(
+        message_type=103,
+        msg_elements=[{"content": "没有 ID 的引用内容"}],
+    )
+    check(
+        "引用消息：QQ 官方连 ref_msg_idx 都没有时照样补（只是没法判重）",
+        quote_mod.quote_context(bare_quote_event, was_sent=lambda mid: True)[0]
+        .endswith("没有 ID 的引用内容\n[/引用消息]"),
+    )
     cap_pool = pool_mod.SessionPool(
         client_factory=lambda url, name: FakeClient(
             url,

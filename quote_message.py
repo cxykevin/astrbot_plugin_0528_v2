@@ -186,12 +186,33 @@ def _raw_data(raw: T.Any) -> Mapping:
     return data if isinstance(data, Mapping) else {}
 
 
+def _scene_ext(raw: T.Any) -> dict[str, str]:
+    """``message_scene.ext`` 里的 ``key=value`` 列表 → 字典。"""
+    scene = getattr(raw, "message_scene", None)
+    if scene is None:
+        scene = _raw_data(raw).get("message_scene")
+    ext = _field(scene, "ext", None)
+    data: dict[str, str] = {}
+    if isinstance(ext, (list, tuple)):
+        for item in ext:
+            key, sep, value = str(item).partition("=")
+            if sep and key.strip():
+                data[key.strip()] = value.strip()
+    return data
+
+
 def _reference_id(raw: T.Any) -> str:
-    """原始载荷里 ``message_reference.message_id``（没有引用时是空串）。"""
+    """被引用消息的 ID（``message_reference.message_id`` / ``ref_msg_idx``）。
+
+    QQ 官方现在的引用消息（``message_type == 103``）不一定给 ``message_reference``：
+    引用索引在 ``message_scene.ext`` 的 ``ref_msg_idx`` 里，``msg_elements`` 里的元素
+    也常常没有 ``id``。两种都认；全都没有时返回空串（引用内容照样补，只是没法去重）。
+    """
     reference = getattr(raw, "message_reference", None)
     if reference is None:
         reference = _raw_data(raw).get("message_reference")
-    return str(_field(reference, "message_id", "") or "").strip()
+    message_id = str(_field(reference, "message_id", "") or "").strip()
+    return message_id or _scene_ext(raw).get("ref_msg_idx", "")
 
 
 def _is_quoted_type(raw: T.Any) -> bool:
@@ -393,7 +414,11 @@ def quote_context(
         ``("", ())``。
     """
     info = quote_of(event)
-    if not info.message_id or was_sent(info.message_id) or info.empty():
+    if info.empty():
+        return "", ()
+    # 取不到被引用消息的 ID 时没法判重，但内容该补还是要补（QQ 官方的引用元素
+    # 经常既没有 id 也没有 message_reference）。
+    if info.message_id and was_sent(info.message_id):
         return "", ()
 
     header = QUOTE_HEADER.format(who=f"｜{info.who}" if info.who else "")
