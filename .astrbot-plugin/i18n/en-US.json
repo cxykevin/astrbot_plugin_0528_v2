@@ -47,7 +47,7 @@
     },
     "cq_parse_enable": {
       "description": "Parse CQ codes in replies",
-      "hint": "When enabled, [CQ:at,qq=...] / [CQ:face,id=...] / [CQ:poke,...] / [CQ:dice] / [CQ:rps] / [CQ:shake] in replies become components; every other CQ code is removed and never shown. Only the OneBot (aiocqhttp) platform builds components; other platforms just remove them. The runner panel takes precedence."
+      "hint": "When enabled, [CQ:at,qq=...] / [CQ:face,id=...] / [CQ:poke,...] / [CQ:dice] / [CQ:rps] / [CQ:shake] in replies become components; every other CQ code is removed and never shown. OneBot (aiocqhttp) builds every supported type; the QQ official bot (qq_official / qq_official_webhook) only turns at into a component (its argument is an openid) and removes the rest; other platforms just remove them. The runner panel takes precedence."
     },
     "context_count": {
       "description": "Context awareness: earlier messages per turn",

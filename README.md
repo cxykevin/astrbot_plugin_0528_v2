@@ -99,8 +99,10 @@
 21. **回复里的 CQ 码（可选）**：打开 `cq_parse_enable` 后，回复里的
     `[CQ:at,qq=…]` / `[CQ:face,id=…]` / `[CQ:poke,…]` / `[CQ:dice]` /
     `[CQ:rps]` / `[CQ:shake]` 会变成对应的 AstrBot 组件；其它 CQ 码（image、
-    json、xml、合并转发、mface 等）**直接删掉，不显示**。只有 OneBot
-    （`aiocqhttp`）平台会构造组件；其它平台只删除、不显示。
+    json、xml、合并转发、mface 等）**直接删掉，不显示**。OneBot（`aiocqhttp`）
+    平台构造全部类型；QQ 官方机器人（`qq_official` / `qq_official_webhook`）
+    只把 `at` 变成组件（参数就是 openid，发送时写成 `<qqbot-at-user id="…"/>`），
+    其余只删除；其它平台只删除、不显示。
 22. **收图片**：群里发的图片会随消息一起发给 alkaid0 —— 走 ACP `session/prompt`
     的 `image` 内容块（`alk.cxykevin.top/alkaid0/v0.7` 能力，每轮最多 4 张）。
     纯图片消息也能跑（服务端补 `[image]` 占位），图片引用支持消息附件的裸 base64、
@@ -111,6 +113,10 @@
     一起带进本轮提示词（`[引用消息｜昵称(QQ)] … [/引用消息]`）；已经发过的只发当前
     消息，不重复带。图片走同一条 `image` 块通道，受每轮 4 张上限。连接空闲回收后
     续接、AstrBot 重启后记录都还在；`/areset` 与 `/aresume` 换会话时清空。
+    QQ 官方机器人（`qq_official` / `qq_official_webhook`）的引用内容常常只在原始载荷里
+    （`Reply` 只有 ID）：插件会再从 `raw_message.msg_elements[0]` 读 `content` 与
+    `attachments`，图片按 `content_type` / 后缀识别（URL 缺协议头也会补上）；引用正文里的
+    CQ 码换成可读文本（`@QQ号`、`[图片]` 等），`[CQ:image,…]` 里的 URL 也当图片带上。
 24. **上下文感知（可选）**：`context_count`（默认 0）设为 n 后，每轮从最近的群聊记录
     往回带 n 条上文；`context_max_chars`（默认 150）控制单条最大字数，超长的跳过、不计数，
     最多只往回遍历 2n 条。已经排进累计队列、稍后会随本批一起发出的消息不参与计数；本轮
@@ -203,7 +209,7 @@ astrbot_plugin_0528_v2/
 ├── plugin_wakeup.py   「插件唤醒」配置解析：谁能唤 / 系统提示词 / 回复是否发到群
 ├── agent_runner.py    Alkaid0Runner（一轮对话 → 一次 ACP prompt turn）+ `run_slash_command`（一轮命令）
 ├── at_parse.py        回复里的 `@昵称(QQ号)` / `@QQ号` / `@(QQ号)` → 真正的 OneBot at（仅 OneBot 群聊生效）
-├── cq_parse.py        回复里的 CQ 码 → AstrBot 组件（at / face / poke / dice / rps / shake；其它删掉）
+├── cq_parse.py        回复里的 CQ 码 → AstrBot 组件（at / face / poke / dice / rps / shake；其它删掉；QQ 官方只做 at）
 ├── meme_bridge.py     与「表情包管理器」（meme_manager）联动：`&&分类键&&` 的清理、交棒与发图
 ├── quote_message.py   引用 / 回复消息解析：被引用正文与图片 → 提示词上下文（未发给会话时才补）
 ├── context_history.py 上下文感知：从群聊历史里挑 n 条上文（超长跳过、队列消息跳过）
@@ -252,7 +258,7 @@ astrbot_plugin_0528_v2/
 | `echo_events` | bool | `true` | 是否把过程消息（工具调用 / 子 Agent / 后台任务结束）回显到聊天里；关闭后只发最终答复（工具审批提示始终发） |
 | `show_thought` | bool | `false` | 是否把思考过程作为 reasoning 消息一起发出 |
 | `at_parse_enable` | bool | `false` | 是否把回复里的 `@昵称(QQ号)` / `@QQ号` / `@(QQ号)` 解析成真正的 at（只取号码，昵称不参与）。只在群聊、且上游是 OneBot（`aiocqhttp`）时生效；私聊与其它平台保持原文 |
-| `cq_parse_enable` | bool | `false` | 是否把回复里的 `[CQ:at,qq=…]` / `[CQ:face,id=…]` / `[CQ:poke,…]` / `[CQ:dice]` / `[CQ:rps]` / `[CQ:shake]` 解析成组件；其它 CQ 码直接删掉、不显示。只有 OneBot（`aiocqhttp`）平台会构造组件，其它平台只删除 |
+| `cq_parse_enable` | bool | `false` | 是否把回复里的 `[CQ:at,qq=…]` / `[CQ:face,id=…]` / `[CQ:poke,…]` / `[CQ:dice]` / `[CQ:rps]` / `[CQ:shake]` 解析成组件；其它 CQ 码直接删掉、不显示。OneBot（`aiocqhttp`）构造全部类型；QQ 官方机器人（`qq_official` / `qq_official_webhook`）只把 `at` 变成组件（参数是 openid），其余只删除；其它平台只删除 |
 | `context_count` | int | `0` | 上下文感知：每轮额外携带 n 条更早的群聊消息作为上文；`0` 表示关闭。已排在累计队列、稍后会随本批一起发出的消息不参与计数 |
 | `context_max_chars` | int | `150` | 上下文感知：单条旧消息超过 k 字就跳过、不计数；最多只往回遍历 2n 条。本轮真正要发送的消息不受此限制 |
 | `auto_approve_enable` | bool | `false` | 工具审批直通总开关；关闭时所有审批都挂起等 `/aapprove` |
@@ -366,7 +372,9 @@ result = await wake(
 # 工作目录（模板根 / 相对路径校验 / 绑定解析 / 自动建目录重试）、
 # 请求注入（provider_settings / 消息开头的 / 会被去掉）、
 # 图片输入（裸 base64 / data URI → image 块、每轮上限 4 张、纯图片消息、攒批合并、v0.7 能力判断）、
-# 引用消息（未发过的正文 + 图片补进提示词、已发过的跳过、消息 ID 去重与 32 条上限、重置清空）、
+# 引用消息（未发过的正文 + 图片补进提示词、已发过的跳过、消息 ID 去重与 32 条上限、重置清空、
+# QQ 官方 msg_elements 原始载荷与引用正文里的 CQ 码 / 图片码）、
+# CQ 解析（OneBot 全类型 / QQ 官方只做 at 与删掉其它码 / 纯文本与图片引用提取）、
 # 上下文感知（历史落库与裁剪、n/k 规则、队列消息跳过、2n 遍历上限、端到端拼提示词、/areset 清空）、
 # 工具审批（默认挂起 / 审批提示 / /aapprove 回包与失效；直通的授权解析、白名单 /
 # 提示词标记 / 外部钩子、自动回包与「不发等待提示」、外部授权 TTL）、
@@ -491,7 +499,8 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
 - **CQ 码解析只覆盖「本地回合」的回复**：只做 at / face / poke / dice / rps / shake；
   其它 CQ 码（包括 image、json、xml、合并转发、mface）在开关打开时**直接删掉、不显示**
   （用户发来的图片走第 22 条单独发给 alkaid0，这里说的是回复里的 CQ image 码）。
-  非 OneBot 平台只删除、不构造组件；`/acmd` 与主动推送（cron）的回复还没接这条解析；
+  QQ 官方机器人只把 `at` 变成组件（参数是 openid），其它平台只删除、不构造组件；
+  `/acmd` 与主动推送（cron）的回复还没接这条解析；
 - **图片输入只覆盖「本地回合」**：群消息里的图片随 `session/prompt` 的 image 块发出，
   每轮最多 4 张（alkaid0 服务端限制，超出部分只记警告并丢弃）；纯图片消息也能跑。
   排队攒批时图片引用在内存里合并，**重启后从库里恢复的插话只剩文字占位**（图片本身
@@ -503,6 +512,8 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
   本地消息事件，不会补引用。只回看每会话最近 32 条已发送 ID，更早的引用会当成
   「没发过」再带一次；引用里的图片同样不落库（排队插话重启恢复后只剩引用文字）。
   「已发送」按消息 ID 记，引用机器人自己发过的回复不在记录里，因此会再带一次。
+  QQ 官方机器人只有原始载荷里带了引用内容（`msg_elements`，或 `Reply` 的 `chain`）
+  才补得出来；平台只给了被引用消息的 ID、没给正文与附件时，这一轮就补不了引用内容。
 - **配置面板只编辑标量字段**：`_conf_schema.json` 里的 `bool` / `string` / `int` /
   `float` / `text` 会出现在面板里；`list` / `object` / `template_list` 等复杂类型仍走
   原生配置页。ACP 地址 / 仓库地址里的凭证显示为 `***`，保存时按字段名还原；

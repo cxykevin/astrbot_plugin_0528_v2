@@ -47,7 +47,7 @@
     },
     "cq_parse_enable": {
       "description": "启用 CQ 码解析",
-      "hint": "开启后，回复里的 [CQ:at,qq=…] / [CQ:face,id=…] / [CQ:poke,…] / [CQ:dice] / [CQ:rps] / [CQ:shake] 会解析成对应组件；其它 CQ 码直接删掉，不在聊天里显示。只有 OneBot（aiocqhttp）平台会构造组件，其它平台只删除、不显示。以执行器面板为准。"
+      "hint": "开启后，回复里的 [CQ:at,qq=…] / [CQ:face,id=…] / [CQ:poke,…] / [CQ:dice] / [CQ:rps] / [CQ:shake] 会解析成对应组件；其它 CQ 码直接删掉，不在聊天里显示。OneBot（aiocqhttp）构造全部类型；QQ 官方机器人（qq_official / qq_official_webhook）只把 at 变成组件（参数是 openid），其余只删除；其它平台只删除、不显示。以执行器面板为准。"
     },
     "context_count": {
       "description": "上下文感知：每轮携带的上文条数",

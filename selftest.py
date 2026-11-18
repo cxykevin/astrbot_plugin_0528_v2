@@ -1958,6 +1958,83 @@ async def alkaid0_checks():
         "引用消息：消息 ID 取得到",
         quote_mod.message_id_of(quote_event) == "quote-200",
     )
+
+    # ── QQ 官方机器人：引用内容在原始载荷里（Reply 只有 ID）+ 正文里的 CQ 码 ──
+    qq_quote_event = FakeEvent(
+        group_id="880",
+        session_id="880",
+        platform="qq_official",
+        message_id="qo-2",
+        message=[Reply(id="qo-1", message_str="", chain=[]), Plain(text="看这个")],
+    )
+    qq_quote_event.message_obj.raw_message = SimpleNamespace(
+        message_type=103,
+        message_reference=SimpleNamespace(message_id="qo-1"),
+        msg_elements=[
+            {
+                "id": "qo-1",
+                "content": (
+                    "旧消息[CQ:at,qq=0A1B]和[CQ:face,id=14]"
+                    '<qqbot-at-user id="9F8E7D" />'
+                ),
+                "attachments": [
+                    {"content_type": "image/png", "url": "https://cdn.example/a.png"},
+                    {"content_type": "", "filename": "b.jpg", "url": "//cdn.example/b.jpg"},
+                    {
+                        "content_type": "file",
+                        "filename": "c.txt",
+                        "url": "https://cdn.example/c.txt",
+                    },
+                ],
+            }
+        ],
+    )
+    qq_text, qq_images = quote_mod.quote_context(
+        qq_quote_event, was_sent=lambda mid: False
+    )
+    check(
+        "引用消息：QQ 官方机器人从原始载荷读正文、图片与 CQ 码",
+        "旧消息@0A1B和[表情]@9F8E7D" in qq_text
+        and "CQ:" not in qq_text
+        and "附图 2 张" in qq_text
+        and qq_images
+        == ("https://cdn.example/a.png", "https://cdn.example/b.jpg"),
+        f"{qq_text!r} / {qq_images!r}",
+    )
+    check(
+        "引用消息：QQ 官方机器人已经发过的引用不再重复带",
+        quote_mod.quote_context(
+            qq_quote_event, was_sent=lambda mid: mid == "qo-1"
+        )
+        == ("", ()),
+    )
+    not_quote_event = FakeEvent(
+        group_id="881", session_id="881", platform="qq_official", message_id="qo-3"
+    )
+    not_quote_event.message_obj.raw_message = SimpleNamespace(
+        msg_elements=[
+            {"id": "qo-3", "content": "本条消息", "attachments": []},
+        ]
+    )
+    check(
+        "引用消息：QQ 官方机器人没有引用标记时不乱补内容",
+        quote_mod.quote_context(not_quote_event, was_sent=lambda mid: False)
+        == ("", ()),
+    )
+
+    same_text_event = FakeEvent(
+        group_id="882", session_id="882", platform="qq_official", message_id="qo-4"
+    )
+    same_text_event.message_obj.message_str = "同一条消息"
+    same_text_event.message_obj.raw_message = SimpleNamespace(
+        message_reference=SimpleNamespace(message_id="qo-3"),
+        msg_elements=[{"content": "同一条消息", "attachments": []}],
+    )
+    check(
+        "引用消息：QQ 官方元素没有 ID 且正文与当前消息相同时不当成引用",
+        quote_mod.quote_context(same_text_event, was_sent=lambda mid: False)
+        == ("", ()),
+    )
     cap_pool = pool_mod.SessionPool(
         client_factory=lambda url, name: FakeClient(
             url,
@@ -7820,6 +7897,62 @@ async def cq_parse_checks():
         and delete_filter.feed("qq=1]b") == [("text", "b")]
         and delete_filter.finish() == [],
     )
+
+    # ── QQ 官方机器人：只做 at（参数是 openid），其它码删掉 ──
+    qq_at = cq_parse_mod.parts_of(
+        "你好[CQ:at,qq=0A1B2C3D]",
+        dialect=cq_parse_mod.DIALECT_QQ_OFFICIAL,
+    )
+    check(
+        "CQ 解析：QQ 官方机器人把 at 变成组件（openid 原样保留）",
+        [kind for kind, _ in qq_at] == ["text", "component"]
+        and type(qq_at[1][1]).__name__ == "At"
+        and str(getattr(qq_at[1][1], "qq", "")) == "0A1B2C3D",
+        repr(qq_at),
+    )
+    check(
+        "CQ 解析：QQ 官方机器人删掉 face / poke / 全体 at",
+        cq_parse_mod.parts_of(
+            "[CQ:face,id=14][CQ:poke,id=1][CQ:at,qq=all]",
+            dialect=cq_parse_mod.DIALECT_QQ_OFFICIAL,
+        )
+        == [],
+    )
+    qq_official_dialects = [
+        cq_parse_mod.platform_kind(FakeEvent(platform=name))
+        for name in ("aiocqhttp", "qq_official", "qq_official_webhook", "webchat")
+    ]
+    check(
+        "CQ 解析：平台方言判定（OneBot / QQ 官方 / 其它）",
+        qq_official_dialects
+        == [
+            cq_parse_mod.DIALECT_ONEBOT,
+            cq_parse_mod.DIALECT_QQ_OFFICIAL,
+            cq_parse_mod.DIALECT_QQ_OFFICIAL,
+            "",
+        ],
+        repr(qq_official_dialects),
+    )
+    check(
+        "CQ 纯文本：at 与常见类型换成可读文本，其它删掉",
+        cq_parse_mod.plain_text(
+            "前[CQ:at,qq=123456]和[CQ:at,qq=all][CQ:image,file=a.jpg]"
+            "[CQ:face,id=14][CQ:nope,x=1]后"
+        )
+        == "前@123456和@全体成员[图片][表情]后"
+        and cq_parse_mod.plain_text("没有 CQ 码") == "没有 CQ 码",
+    )
+    cq_image_refs = cq_parse_mod.image_refs(
+        "[CQ:image,file=a.jpg,url=https://cdn/a.png]"
+        "[CQ:image,file=base64://AAAA]"
+        "[CQ:image,file=plain.jpg]"
+        "[CQ:image,url=https://cdn/a.png]"
+    )
+    check(
+        "CQ 图片引用：url 优先，file 只认像样的引用",
+        cq_image_refs == ("https://cdn/a.png", "base64://AAAA"),
+        repr(cq_image_refs),
+    )
     check(
         "CQ 解析开关：默认关闭，面板 / 插件配置都能打开",
         runner_mod.RunnerSettings.from_config(None, None).cq_parse_enable is False
@@ -7889,6 +8022,19 @@ async def cq_parse_checks():
         _chain_text(off_chain) == "你好[CQ:at,qq=123]！"
         and [type(c).__name__ for c in off_chain.chain] == ["Plain"],
         _chain_text(off_chain),
+    )
+
+    qq_official_chain = await _reply(
+        FakeEvent(group_id="614", session_id="614", platform="qq_official")
+    )
+    check(
+        "Runner：QQ 官方机器人把 CQ at 变成组件（openid）",
+        _chain_text(qq_official_chain) == "你好！"
+        and [type(c).__name__ for c in qq_official_chain.chain]
+        == ["Plain", "At", "Plain"]
+        and str(getattr(qq_official_chain.chain[1], "qq", "")) == "123",
+        f"{_chain_text(qq_official_chain)} / "
+        f"{[type(c).__name__ for c in qq_official_chain.chain]}",
     )
 
 

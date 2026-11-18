@@ -145,8 +145,9 @@ RUNNER_CONFIG_METADATA: dict[str, T.Any] = {
         "hint": (
             "把回复里的 [CQ:at,qq=…] / [CQ:face,id=…] / [CQ:poke,…] / "
             "[CQ:dice] / [CQ:rps] / [CQ:shake] 解析成组件；其它 CQ 码直接删掉，"
-            "不在聊天里显示。只有 OneBot（aiocqhttp）平台会构造组件，"
-            "其它平台只删除、不显示。"
+            "不在聊天里显示。OneBot（aiocqhttp）构造全部类型；QQ 官方机器人"
+            "（qq_official / qq_official_webhook）只把 at 变成组件（参数是 openid），"
+            "其余只删除。其它平台只删除、不显示。"
         ),
     },
     "context_count": {
@@ -1410,9 +1411,14 @@ class Alkaid0Runner(BaseAgentRunner[AstrAgentContext]):
             if settings.at_parse_enable and at_parse.supported(event)
             else None
         )
-        #: CQ 码解析：所有平台都会删掉 CQ 码，只有 OneBot 才构造组件。
+        #: CQ 码解析：所有平台都会删掉 CQ 码；OneBot 与 QQ 官方机器人构造组件
+        #: （后者只做 at —— 官方机器人发不了 face / poke 这些）。
+        cq_dialect = cq_parse.platform_kind(event)
         cq_filter = (
-            cq_parse.CqFilter(components=cq_parse.platform_supported(event))
+            cq_parse.CqFilter(
+                components=bool(cq_dialect),
+                dialect=cq_dialect or cq_parse.DIALECT_ONEBOT,
+            )
             if settings.cq_parse_enable
             else None
         )
@@ -1740,7 +1746,9 @@ class Alkaid0Runner(BaseAgentRunner[AstrAgentContext]):
             if cq_filter is not None or at_filter is not None:
                 cq_parts = (
                     cq_parse.parts_of(
-                        reply_text, components=cq_filter.components
+                        reply_text,
+                        components=cq_filter.components,
+                        dialect=cq_filter.dialect,
                     )
                     if cq_filter is not None
                     else [("text", reply_text)]
