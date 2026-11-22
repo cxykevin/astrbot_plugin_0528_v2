@@ -897,6 +897,15 @@ check(
     str(runner_mod.RunnerSettings.from_config({"echo_events": "no"}, None)),
 )
 check(
+    "主动推送分段默认开启，也能按字符串关掉",
+    _default_settings.proactive_segment is True
+    and runner_mod.RunnerSettings.from_config(
+        {"proactive_segment": "off"}, None
+    ).proactive_segment
+    is False,
+    str(runner_mod.RunnerSettings.from_config({"proactive_segment": "off"}, None)),
+)
+check(
     "空字符串算「没配」",
     runner_mod.RunnerSettings.from_config(
         {"acp_url": "   "}, {"acp_url": "ws://plugin/acp"}
@@ -5279,6 +5288,111 @@ async def proactive_checks():
     await proactive_gate.leave("group:push")
     check("这批跑完，闸门空出来", not proactive_gate.busy("group:push"))
 
+    # 非分段：整轮攒成一条（过程消息也并进同一条）
+    sent.clear()
+    settings = runner_mod.RunnerSettings.from_config(
+        {"echo_events": True, "proactive_segment": False, "turn_timeout_sec": 5},
+        None,
+    )
+    client._broadcast(sid, {"sessionUpdate": "state_update", "state": "running"})
+    client._broadcast(
+        sid,
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m-ns",
+            "content": {"type": "text", "text": "攒着"},
+        },
+    )
+    client._broadcast(
+        sid,
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t2",
+            "title": "[Call grep]",
+            "status": "completed",
+            "content": [
+                {
+                    "type": "alk.cxykevin.top/calling_info",
+                    "name": "grep",
+                    "args": "{}",
+                }
+            ],
+        },
+    )
+    client._broadcast(
+        sid,
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m-ns",
+            "content": {"type": "text", "text": "一起发。"},
+        },
+    )
+    await asyncio.sleep(0.1)
+    check("关掉分段后中途不推送（整轮攒着）", sent == [], str(sent))
+    client._broadcast(
+        sid,
+        {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"},
+    )
+    await wait_done()
+    whole = sent[0][1] if sent else ""
+    check(
+        "关掉分段后整轮只发一条（正文与过程消息都在里面、顺序不变）",
+        len(sent) == 1
+        and "攒着" in whole
+        and "🔧 调用 grep（已完成）" in whole
+        and "一起发。" in whole
+        and whole.index("攒着") < whole.index("🔧") < whole.index("一起发。"),
+        str(sent),
+    )
+
+    # QQ 官方机器人：分段开着也整轮一条（主动消息有配额）
+    sent.clear()
+    settings = runner_mod.RunnerSettings.from_config(
+        {"echo_events": True, "proactive_segment": True, "turn_timeout_sec": 5},
+        None,
+    )
+    relay._platform_name = lambda _key: "qq_official"
+    client._broadcast(sid, {"sessionUpdate": "state_update", "state": "running"})
+    client._broadcast(
+        sid,
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m-qq",
+            "content": {"type": "text", "text": "官方群第一句。"},
+        },
+    )
+    await asyncio.sleep(0.05)
+    check("QQ 官方机器人：分段开着也不中途推送", sent == [], str(sent))
+    client._broadcast(
+        sid,
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m-qq",
+            "content": {"type": "text", "text": "第二句。"},
+        },
+    )
+    client._broadcast(
+        sid,
+        {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"},
+    )
+    await wait_done()
+    check(
+        "QQ 官方机器人：始终整轮一条（同一条里两句都在）",
+        len(sent) == 1
+        and "官方群第一句。" in sent[0][1]
+        and "第二句。" in sent[0][1],
+        str(sent),
+    )
+    relay._platform_name = None
+    check(
+        "分段开关与平台判定",
+        proactive_mod.should_segment(True)
+        and not proactive_mod.should_segment(False)
+        and proactive_mod.should_segment(True, "aiocqhttp")
+        and not proactive_mod.should_segment(True, "qq_official")
+        and not proactive_mod.should_segment(True, "qq_official_webhook"),
+    )
+
     # 本地回合（持会话锁）不能被主动推送重复收集
     sent.clear()
     async with session.lock:
@@ -5402,6 +5516,111 @@ async def proactive_checks():
 
 
 asyncio.run(proactive_checks())
+
+# --------------------------------------------------- 13c. 主动推送分段开关
+async def proactive_segment_checks():
+    """StreamBuffer 不分段时的行为（整轮一条、过程消息并进去、超长才硬切）。"""
+    sent = []
+
+    async def send(key, text):
+        sent.append(text)
+        return True
+
+    buffer = proactive_mod.StreamBuffer(send, "group:ns", segment=False, interval=0)
+    await buffer.feed("m1", "第一句。")
+    await buffer.send_now("🔧 调用 read（已完成）")
+    await buffer.feed("m1", "第二句。")
+    check("不分段：收到内容也不发（整轮攒着）", sent == [], str(sent))
+    await buffer.flush()
+    check(
+        "不分段：整轮一条，过程消息按到达顺序并在里面",
+        sent == ["第一句。\n🔧 调用 read（已完成）\n第二句。"],
+        str(sent),
+    )
+
+    sent.clear()
+    long_buffer = proactive_mod.StreamBuffer(send, "group:ns", segment=False, interval=0)
+    await long_buffer.feed("m2", "长" * 4000)
+    await long_buffer.flush()
+    check(
+        "不分段：超过单条上限才硬切（其余情况就一条）",
+        len(sent) == 3
+        and all(len(chunk) <= proactive_mod._SINGLE_LIMIT for chunk in sent),
+        [len(chunk) for chunk in sent],
+    )
+    sent.clear()
+    streaming = proactive_mod.StreamBuffer(send, "group:s", interval=0)
+    await streaming.feed("m3", "第一句。")
+    await streaming.feed("m3", "第二句。")
+    check(
+        "分段开着时照旧边收边发",
+        sent == ["第一句。", "第二句。"],
+        str(sent),
+    )
+
+
+asyncio.run(proactive_segment_checks())
+
+
+# --------------------------------------------------- 13d. QQ 官方主动推送（场景补齐）
+class _FakeQQPlatform:
+    """只提供主动推送相关接口的假平台适配器。"""
+
+    def __init__(self, name, platform_id):
+        self._name = name
+        self._id = platform_id
+        self._session_scene = {}
+        self.remembered = []
+
+    def meta(self):
+        return SimpleNamespace(name=self._name, id=self._id)
+
+    def remember_session_scene(self, session_id, scene):
+        self.remembered.append((session_id, scene))
+        self._session_scene[session_id] = scene
+
+
+def _fake_context(*platforms):
+    return SimpleNamespace(
+        platform_manager=SimpleNamespace(platform_insts=list(platforms))
+    )
+
+
+qq_platform = _FakeQQPlatform("qq_official", "qq")
+qq_context = _fake_context(qq_platform)
+check(
+    "QQ 官方群会话：主动发送前补上 group 场景（重启后不会被静默丢掉）",
+    own_main.prime_qq_official_scene(qq_context, "qq:GroupMessage:openid-1") is True
+    and qq_platform._session_scene.get("openid-1") == "group"
+    and own_main.prime_qq_official_scene(qq_context, "qq:GroupMessage:openid-1") is False,
+    str(qq_platform._session_scene),
+)
+check(
+    "QQ 官方私聊补 friend",
+    own_main.prime_qq_official_scene(qq_context, "qq:FriendMessage:openid-2") is True
+    and qq_platform._session_scene.get("openid-2") == "friend",
+    str(qq_platform._session_scene),
+)
+qq_platform._session_scene["chan-1"] = "channel"
+check(
+    "适配器已经记过 channel 时不覆盖",
+    own_main.prime_qq_official_scene(qq_context, "qq:GroupMessage:chan-1") is False
+    and qq_platform._session_scene["chan-1"] == "channel",
+)
+check(
+    "非 QQ 官方平台不补场景",
+    own_main.prime_qq_official_scene(
+        _fake_context(_FakeQQPlatform("aiocqhttp", "qq")), "qq:GroupMessage:g1"
+    )
+    is False,
+)
+check(
+    "坏 umo 不炸、平台名查得到",
+    own_main.parse_session("坏了") is None
+    and own_main.platform_name_of(qq_context, "qq:GroupMessage:openid-1")
+    == "qq_official"
+    and own_main.platform_name_of(qq_context, "nope:GroupMessage:x") == "",
+)
 
 
 # --------------------------------------------------- 13c. 唤醒钩子（cron HTTP）
@@ -6219,6 +6438,7 @@ check(
         "idle_timeout_sec",
         "turn_timeout_sec",
         "echo_events",
+        "proactive_segment",
         "show_thought",
         "at_parse_enable",
         "cq_parse_enable",
@@ -6256,6 +6476,7 @@ check(
         "idle_timeout_sec",
         "turn_timeout_sec",
         "echo_events",
+        "proactive_segment",
         "show_thought",
         "at_parse_enable",
         "cq_parse_enable",

@@ -106,6 +106,7 @@ GROUP_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "控制过程消息、思考过程、at / CQ 码解析与上下文感知是否生效。",
         (
             "echo_events",
+            "proactive_segment",
             "show_thought",
             "at_parse_enable",
             "cq_parse_enable",

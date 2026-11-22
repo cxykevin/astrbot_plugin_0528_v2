@@ -81,6 +81,7 @@ RUNNER_CONFIG_DEFAULT: dict[str, T.Any] = {
     "idle_timeout_sec": DEFAULT_IDLE_TIMEOUT_SEC,
     "turn_timeout_sec": DEFAULT_TURN_TIMEOUT_SEC,
     "echo_events": True,
+    "proactive_segment": True,
     "show_thought": False,
     "at_parse_enable": False,
     "cq_parse_enable": False,
@@ -123,6 +124,16 @@ RUNNER_CONFIG_METADATA: dict[str, T.Any] = {
         "hint": (
             "把 Alkaid0 的过程消息一起发到聊天里：🔧 工具调用、🤖 子 Agent、"
             "✅ 后台任务结束。关闭后只发最终答复（工具审批提示不受此开关影响）。"
+        ),
+    },
+    "proactive_segment": {
+        "description": "主动推送按段流式发送",
+        "type": "bool",
+        "hint": (
+            "没有本地消息触发的回合（cron / 其它客户端 / 唤醒钩子）默认边收边切段发："
+            "按句末标点或空行切，最长 400 字，段间约 0.35 秒。关闭后整轮攒成一条再发。"
+            "QQ 官方机器人（qq_official / qq_official_webhook）不看这个开关："
+            "官方的主动消息有配额，永远整轮一条。"
         ),
     },
     "show_thought": {
@@ -287,6 +298,7 @@ class RunnerSettings:
         idle_timeout_sec: 群空闲回收阈值（秒），``0`` 表示不自动回收。
         turn_timeout_sec: 单轮最大等待秒数。
         echo_events: 是否把过程消息（工具调用 / 子 Agent / 后台任务）回显进回复。
+        proactive_segment: 主动推送是否按段流式发送（关闭后整轮攒成一条）。
         show_thought: 是否把思考过程也作为 reasoning 消息发出。
         at_parse_enable: 是否把回复里的 ``@昵称(QQ号)`` 等写法解析成真正的 at。
         cq_parse_enable: 是否把回复里的 CQ 码解析成组件（不支持的 CQ 码直接删掉）。
@@ -303,6 +315,7 @@ class RunnerSettings:
     idle_timeout_sec: float = float(DEFAULT_IDLE_TIMEOUT_SEC)
     turn_timeout_sec: float = float(DEFAULT_TURN_TIMEOUT_SEC)
     echo_events: bool = True
+    proactive_segment: bool = True
     show_thought: bool = False
     at_parse_enable: bool = False
     cq_parse_enable: bool = False
@@ -339,6 +352,9 @@ class RunnerSettings:
             ),
             echo_events=_as_bool(
                 _pick(provider_config, plugin_config, "echo_events"), True
+            ),
+            proactive_segment=_as_bool(
+                _pick(provider_config, plugin_config, "proactive_segment"), True
             ),
             show_thought=_as_bool(
                 _pick(provider_config, plugin_config, "show_thought"), False

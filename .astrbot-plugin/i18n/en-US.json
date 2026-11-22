@@ -37,6 +37,10 @@
       "description": "Echo progress events (tool calls / sub-agents / background tasks)",
       "hint": "Send Alkaid0 progress events to the chat: tool calls (with status and background task ID), sub-agent switches, and background task completion. Each status is sent once; streaming previews are not echoed. When disabled, only the final answer is sent (tool approval prompts are not affected). The runner panel takes precedence."
     },
+    "proactive_segment": {
+      "description": "Stream proactive pushes in segments",
+      "hint": "Turns without a local prompt (cron / other clients / wakeup hook) are sent as several chat messages while they arrive, split at sentence endings or blank lines, at most 400 characters, about 0.35s apart. Disable to collect the whole turn and send it as a single message, using one message quota. The QQ official bot (qq_official / qq_official_webhook) ignores this switch: its proactive messages have a strict quota, so it always sends one message per turn. The runner panel takes precedence."
+    },
     "show_thought": {
       "description": "Send reasoning/thoughts to the chat",
       "hint": "When enabled, agent_thought(_chunk) updates are sent as reasoning message chains. The runner panel takes precedence."

@@ -11,6 +11,10 @@
 * 收集正文与过程消息，直到 ``state_update idle``，再通过 ``send_text`` 主动发到群里；
 * 本地回合、``/acmd``、唤醒钩子的 relay 都持有会话锁（或 ``external_relay`` 标记），
   所以不会重复推送。
+
+是否边收边**分段**发送由 ``proactive_segment`` 决定：关掉后整轮只发一条（过程消息也并进
+这一条）。QQ 官方机器人（``qq_official`` / ``qq_official_webhook``）不看这个开关，永远整轮
+一条 —— 官方的主动消息有严格配额，一次推好几条会很快把配额用光。
 """
 
 from __future__ import annotations
@@ -36,12 +40,35 @@ LOG_PREFIX = "0528v2"
 _STREAM_BREAKS = "。！？!?~…"
 _MAX_SEGMENT = 400
 
+#: QQ 官方机器人平台名：主动消息有配额，永远整轮只发一条。
+QQ_OFFICIAL_PLATFORMS = frozenset({"qq_official", "qq_official_webhook"})
+
+#: 不分段时单条消息的软上限：超过才会再切（避免平台拒收超长消息）。
+_SINGLE_LIMIT = 1800
+
+
+def should_segment(enabled: bool, platform_name: str = "") -> bool:
+    """这一轮要不要按段流式发。
+
+    Args:
+        enabled: 配置里的 ``proactive_segment``。
+        platform_name: 目标会话的平台适配器名（``PlatformMetadata.name``）。
+
+    Returns:
+        ``True`` 表示边收边切段发；``False`` 表示整轮攒成一条再发。QQ 官方机器人
+        （``qq_official`` / ``qq_official_webhook``）始终返回 ``False``。
+    """
+    return bool(enabled) and platform_name not in QQ_OFFICIAL_PLATFORMS
+
 
 class StreamBuffer:
     """把主动回合的正文切成可读的小段，边收边发（QQ 上就是连续几条消息）。
 
     完整消息（``agent_message``）可能跟在 chunk 后面补发一份全文，这里按
     ``messageId`` 记住已经发到哪，只发新增的后缀，避免重复。
+
+    ``segment=False`` 时不边收边发：正文与过程消息按到达顺序攒在同一个缓冲区里，
+    :meth:`flush` 时整轮一条发出（超过 :data:`_SINGLE_LIMIT` 才硬切）。
     """
 
     def __init__(
@@ -50,10 +77,12 @@ class StreamBuffer:
         key: str,
         *,
         interval: float = 0.35,
+        segment: bool = True,
     ) -> None:
         self._send_text = send_text
         self._key = key
         self._interval = max(0.0, float(interval))
+        self._segment = bool(segment)
         self._pending = ""
         self._by_message: dict[str, str] = {}
         self._last_sent = 0.0
@@ -83,19 +112,54 @@ class StreamBuffer:
         await self._drain()
 
     async def flush(self) -> None:
-        """把缓冲区里剩下的半句发出去。"""
+        """把缓冲区里剩下的内容发出去（不分段时就是整轮这一条）。"""
         if not self._pending.strip():
             self._pending = ""
             return
         text, self._pending = self._pending, ""
-        await self._emit(text)
+        for chunk in self._chunks(text):
+            await self._emit(chunk)
 
     async def send_now(self, text: str) -> None:
-        """先冲掉正文，再立即发一条过程消息 / 警告。"""
+        """先冲掉正文，再立即发一条过程消息 / 警告。
+
+        不分段时过程消息也并进同一条：整轮只在结束时发一次，顺序保持原样。
+        """
+        if not self._segment:
+            self._append(text)
+            return
         await self.flush()
         await self._emit(text)
 
+    def _append(self, text: str) -> None:
+        """把一条过程消息 / 警告按顺序并进缓冲区（分段的换行隔开）。"""
+        body = text.strip()
+        if not body:
+            return
+        if self._pending and not self._pending.endswith("\n"):
+            self._pending += "\n"
+        self._pending += body + "\n"
+
+    def _chunks(self, text: str) -> list[str]:
+        """不分段时按单条上限硬切；分段时不切（走 :meth:`_drain`）。"""
+        if self._segment or _SINGLE_LIMIT <= 0 or len(text) <= _SINGLE_LIMIT:
+            return [text]
+        chunks: list[str] = []
+        rest = text
+        while rest:
+            if len(rest) <= _SINGLE_LIMIT:
+                chunks.append(rest)
+                break
+            cut = rest.rfind("\n", 0, _SINGLE_LIMIT)
+            if cut <= 0:
+                cut = _SINGLE_LIMIT
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+        return chunks
+
     async def _drain(self) -> None:
+        if not self._segment:
+            return
         while True:
             cut = self._cut(self._pending)
             if cut <= 0:
@@ -165,8 +229,12 @@ class ProactiveRelay:
     """监听所有会话，把「没有本地 prompt 的回合」转发到群聊。
 
     Args:
-        settings_provider: 返回执行器参数（``echo_events`` / ``turn_timeout_sec``）。
+        settings_provider: 返回执行器参数（``echo_events`` / ``proactive_segment`` /
+            ``turn_timeout_sec``）。
         send_text: ``(unified_msg_origin, text) -> 是否发送成功``；``None`` 表示只收集不发送。
+        queue: 群内闸门（给了就让主动回合占住它）。
+        platform_name: ``unified_msg_origin -> PlatformMetadata.name``；用来判断是不是
+            QQ 官方机器人（那个平台永远整轮一条）。
     """
 
     def __init__(
@@ -175,10 +243,12 @@ class ProactiveRelay:
         settings_provider: Callable[[], runner_mod.RunnerSettings],
         send_text: Callable[[str, str], Awaitable[bool]] | None = None,
         queue: TurnQueue | None = None,
+        platform_name: Callable[[str], str] | None = None,
     ) -> None:
         self._settings_provider = settings_provider
         self._send_text = send_text
         self._queue = queue
+        self._platform_name = platform_name
         self._pool: SessionPool | None = None
         self._active: dict[str, _ActiveTurn] = {}
 
@@ -292,6 +362,15 @@ class ProactiveRelay:
             return update.get("state") == acp.STATE_RUNNING
         return kind in _TRIGGER_KINDS
 
+    def _platform_name_of(self, key: str) -> str:
+        """目标会话的平台名；查不到按空串处理（不影响原有分段行为）。"""
+        if self._platform_name is None:
+            return ""
+        try:
+            return str(self._platform_name(key) or "").strip()
+        except Exception:  # noqa: BLE001 - 平台管理器状态异常不该挡住推送
+            return ""
+
     # ── 收集 / 发送 ───────────────────────────────────────
     async def _run_turn(self, turn: _ActiveTurn) -> None:
         """收集一轮主动回合；无论成功失败都清掉活动状态。"""
@@ -321,7 +400,8 @@ class ProactiveRelay:
         except Exception:  # noqa: BLE001 - 读不到配置就用默认值
             settings = runner_mod.RunnerSettings.from_config(None, None)
 
-        stream = StreamBuffer(self._send, key)
+        segment = should_segment(settings.proactive_segment, self._platform_name_of(key))
+        stream = StreamBuffer(self._send, key, segment=segment)
         echo = runner_mod.ProgressEcho(enabled=settings.echo_events)
         timeout = max(5.0, float(settings.turn_timeout_sec))
         deadline = time.monotonic() + timeout
@@ -393,10 +473,11 @@ class ProactiveRelay:
         await stream.flush()
         if stream.messages:
             logger.info(
-                "%s: 已主动流式推送群 %s 的回合（%d 段 / %d 字，stopReason=%s）",
+                "%s: 已主动推送群 %s 的回合（%d %s / %d 字，stopReason=%s）",
                 LOG_PREFIX,
                 key,
                 stream.messages,
+                "段" if segment else "条",
                 stream.sent_chars,
                 stop_reason or "未知",
             )
@@ -421,4 +502,10 @@ class ProactiveRelay:
             return False
 
 
-__all__ = ["LOG_PREFIX", "ProactiveRelay", "StreamBuffer"]
+__all__ = [
+    "LOG_PREFIX",
+    "QQ_OFFICIAL_PLATFORMS",
+    "ProactiveRelay",
+    "StreamBuffer",
+    "should_segment",
+]

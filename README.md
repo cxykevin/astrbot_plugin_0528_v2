@@ -3,7 +3,7 @@
 > AstrBot ↔ **Alkaid0 Coding Agent** 中继插件：把 AstrBot 的「Agent 执行器」接到 alkaid0 上，
 > 走 **ACP（Agent Client Protocol）v2 over WebSocket**。
 
-当前版本（v0.5.1）做了这些事：
+当前版本（v0.6.0）做了这些事：
 
 1. **注册执行器**：启动时用前置插件 librunner 注册名为 `alkaid0` 的执行器 ——
    在 WebUI「AI → Agent 执行方式」里选中它，群消息就交给 alkaid0 处理；
@@ -66,12 +66,15 @@
     提示词摘要），`/acron remove <id>` 删掉其中一条。`/acron all` 已移除；命令不在代码里设
     权限限制（交给 AstrBot 上层配置，可按需开放给群员），服务端要声明
     `alk.cxykevin.top/cron` 能力；任务的创建 / 修改仍交给 alkaid0 自己的 `cron` 工具。
-16. **定时任务 / 主动回合也会回话，而且是流式**：cron 唤醒、其它客户端发起的回合没有
+16. **定时任务 / 主动回合也会回话**：cron 唤醒、其它客户端发起的回合没有
     本地 `session/prompt`，插件靠每条会话上的常驻监听把服务端推来的正文与过程消息
-    边收边发 —— 正文按句末标点 / 空行切成小段（QQ 上就是连续几条消息），过程消息
-    立即发，本轮 `idle` 时只补最后半句；不需要群里先说话。本地回合（发消息、`/acmd`、
-    唤醒钩子的 relay）仍由原来的路径消费，不会重复发两份。`echo_events` 同样控制
-    过程消息回显，`⏳ 工具审批` 提示照常发。
+    发到群里 —— 默认边收边发：正文按句末标点 / 空行切成小段（QQ 上就是连续几条消息），
+    过程消息立即发，本轮 `idle` 时只补最后半句；把 `proactive_segment` 关掉就整轮
+    攒成一条再发。**QQ 官方机器人**（`qq_official` / `qq_official_webhook`）不看这个
+    开关：官方对主动消息有严格配额，这里永远整轮只发一条，发之前还会先把会话场景补进
+    平台适配器的缓存（AstrBot 重启后群里还没人说话时也不会被静默丢掉）。不需要群里先说
+    话。本地回合（发消息、`/acmd`、唤醒钩子的 relay）仍由原来的路径消费，不会重复发
+    两份。`echo_events` 同样控制过程消息回显，`⏳ 工具审批` 提示照常发。
 17. **`/aclean` 强制回收**：不等空闲计时、也不等在跑的那一轮 —— 直接
     `session/close` 并断开本群连接；**保留会话记录**，下一条消息照常 `session/resume`
     续接（与抹记录、重开会话的 `/areset` 不同）。
@@ -256,6 +259,7 @@ astrbot_plugin_0528_v2/
 | `idle_timeout_sec` | int | `1800` | 群空闲这么久就回收连接；`0` 表示不自动回收 |
 | `turn_timeout_sec` | int | `900` | 提交 prompt 后最多等多久（等到本轮 `idle`） |
 | `echo_events` | bool | `true` | 是否把过程消息（工具调用 / 子 Agent / 后台任务结束）回显到聊天里；关闭后只发最终答复（工具审批提示始终发） |
+| `proactive_segment` | bool | `true` | 主动推送（cron / 其它客户端 / 唤醒钩子）是否边收边切段发；关闭后整轮攒成一条再发。QQ 官方机器人（`qq_official` / `qq_official_webhook`）不看这个开关，始终整轮一条（主动消息有配额） |
 | `show_thought` | bool | `false` | 是否把思考过程作为 reasoning 消息一起发出 |
 | `at_parse_enable` | bool | `false` | 是否把回复里的 `@昵称(QQ号)` / `@QQ号` / `@(QQ号)` 解析成真正的 at（只取号码，昵称不参与）。只在群聊、且上游是 OneBot（`aiocqhttp`）时生效；私聊与其它平台保持原文 |
 | `cq_parse_enable` | bool | `false` | 是否把回复里的 `[CQ:at,qq=…]` / `[CQ:face,id=…]` / `[CQ:poke,…]` / `[CQ:dice]` / `[CQ:rps]` / `[CQ:shake]` 解析成组件；其它 CQ 码直接删掉、不显示。OneBot（`aiocqhttp`）构造全部类型；QQ 官方机器人（`qq_official` / `qq_official_webhook`）只把 `at` 变成组件（参数是 openid），其余只删除；其它平台只删除 |
@@ -366,8 +370,8 @@ result = await wake(
 # 定时任务与 /acron（列本会话任务、cron/list 校验 + cron/delete、/acron all 已移除、失败提示）、
 # 中止当前轮与 /astop（session/cancel 走通知、没在跑 / 发不出去都如实上报）、
 # 上下文用量与 /actx（usage_update 解析、会话缓存与换/新开会话清空、渲染口径）、
-# 主动回合推送（cron / 无本地 prompt 的回合收集、句末切段流式发送、idle 收尾、
-# 断线与超时兜底、不抢本地回合）、
+# 主动回合推送（cron / 无本地 prompt 的回合收集、句末切段流式发送、分段开关整轮一条、
+# QQ 官方机器人整轮一条与场景缓存补齐、idle 收尾、断线与超时兜底、不抢本地回合）、
 # 群内闸门与排队落库（攒批提示词 / 静默收尾 / 取消摘队 / 落库往返 / 启动恢复 / 坏库降级）、
 # 工作目录（模板根 / 相对路径校验 / 绑定解析 / 自动建目录重试）、
 # 请求注入（provider_settings / 消息开头的 / 会被去掉）、
@@ -446,7 +450,9 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
   只能在 cron 触发前后先发一条消息把连接唤醒；
 - **主动推送的流式是「分段发消息」**：正文按句末标点 / 空行切段（最长 400 字），段间约
   0.35 秒；QQ 这类平台收到的是连续几条消息，不是编辑同一条消息。完整消息如果跟在 chunk
-  后面补发全文，会按 `messageId` 去重，只发新增部分；
+  后面补发全文，会按 `messageId` 去重，只发新增部分。不想要这样就把 `proactive_segment`
+  关掉（整轮攒成一条）；QQ 官方机器人（`qq_official` / `qq_official_webhook`）本来就是
+  整轮一条 —— 官方的主动消息有配额，多段会一次把配额用光；
 - **`/acmd` 是原样转发**：不做命令白名单（服务端声明的隐藏命令如 `__alk_rewind` 也能发），
   认不认识由服务端说了算 —— 不认时报 `invalid command`，插件原样回给群里；命令轮和普通对话
   共用同一把会话锁，所以群里正在跑一轮时 `/acmd` 会等它先结束。异步命令（`/compress`、`/init`）

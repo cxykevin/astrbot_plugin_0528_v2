@@ -45,7 +45,7 @@ from .acp import approval as approval_mod
 from .acp import protocol as acp
 from .acp.pool import DELIVERY_UPDATE_KINDS, GroupSession, SessionPool
 from .acp.store import SessionStore
-from .proactive import StreamBuffer
+from .proactive import StreamBuffer, should_segment
 
 #: 日志前缀（与插件其它模块一致）。
 LOG_PREFIX = "0528v2"
@@ -320,6 +320,8 @@ class WakeupHookService:
         pool_provider: 返回连接池；插件还没起来时返回 ``None``。
         send_text: 把一段文本主动发到某个群（``unified_msg_origin``）；``None``
             表示不转发 cron 回合的回复。
+        platform_name: ``unified_msg_origin -> PlatformMetadata.name``；用来判断
+            目标是不是 QQ 官方机器人（那个平台整轮只发一条，见 :mod:`proactive`）。
         dashboard_base_provider: 返回 AstrBot WebUI 的基地址（例如
             ``http://127.0.0.1:6185``），用来拼钩子命令里的 URL。
     """
@@ -333,6 +335,7 @@ class WakeupHookService:
         store_provider: Callable[[], SessionStore],
         pool_provider: Callable[[], SessionPool | None],
         send_text: Callable[[str, str], Awaitable[bool]] | None = None,
+        platform_name: Callable[[str], str] | None = None,
         dashboard_base_provider: Callable[[], str] | None = None,
     ) -> None:
         self.plugin_name = plugin_name
@@ -341,6 +344,7 @@ class WakeupHookService:
         self._store_provider = store_provider
         self._pool_provider = pool_provider
         self._send_text = send_text
+        self._platform_name = platform_name
         self._dashboard_base_provider = dashboard_base_provider
         self._relay_tasks: set[asyncio.Task] = set()
         self._wake_locks: dict[str, asyncio.Lock] = {}
@@ -852,7 +856,10 @@ class WakeupHookService:
         """消费这一轮的通知，结束后把正文与过程消息发到群里。"""
         key = str(binding["key"])
         session_id = str(binding["sessionId"])
-        stream = StreamBuffer(self._send, key)
+        segment = should_segment(
+            runner_settings.proactive_segment, self._platform_name_of(key)
+        )
+        stream = StreamBuffer(self._send, key, segment=segment)
         echo = runner_mod.ProgressEcho(enabled=runner_settings.echo_events)
         turn_timeout = max(5.0, float(runner_settings.turn_timeout_sec))
         deadline = time.monotonic() + turn_timeout
@@ -938,13 +945,23 @@ class WakeupHookService:
         await stream.flush()
         if stream.messages:
             logger.info(
-                "%s: 已把 cron 回合的回复流式转发到群 %s（%d 段 / %d 字，stopReason=%s）",
+                "%s: 已把 cron 回合的回复转发到群 %s（%d %s / %d 字，stopReason=%s）",
                 LOG_PREFIX,
                 key,
                 stream.messages,
+                "段" if segment else "条",
                 stream.sent_chars,
                 stop_reason or "未知",
             )
+
+    def _platform_name_of(self, key: str) -> str:
+        """目标群的平台名；查不到按空串（不影响原来的分段行为）。"""
+        if self._platform_name is None:
+            return ""
+        try:
+            return str(self._platform_name(key) or "").strip()
+        except Exception:  # noqa: BLE001 - 平台管理器异常不该挡住转发
+            return ""
 
     async def _send(self, unified_msg_origin: str, text: str) -> bool:
         """把一段文本主动发到聊天里（失败只记日志）。"""

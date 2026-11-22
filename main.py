@@ -37,6 +37,8 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.message_session import MessageSesion
+from astrbot.core.platform.message_type import MessageType
 from astrbot.core.star.filter.command import GreedyStr
 
 from . import agent_runner as runner_mod
@@ -59,7 +61,7 @@ from .turn_queue import TurnQueue
 PLUGIN_NAME = "astrbot_plugin_0528_v2"
 
 #: 插件版本（与 metadata.yaml 的 version 保持一致）。
-PLUGIN_VERSION = "v0.5.1"
+PLUGIN_VERSION = "v0.6.0"
 
 #: 日志前缀。
 LOG_PREFIX = prerequisite_mod.LOG_PREFIX
@@ -330,6 +332,76 @@ def render_cron_jobs(jobs: list[dict]) -> str:
     return "\n".join(lines)
 
 
+#: QQ 官方机器人平台名（与 :mod:`proactive` 同一份判定）。
+QQ_OFFICIAL_PLATFORMS = proactive_mod.QQ_OFFICIAL_PLATFORMS
+
+
+def parse_session(unified_msg_origin: str) -> MessageSesion | None:
+    """``qq_official:GroupMessage:<openid>`` → ``MessageSesion``；坏串返回 ``None``。"""
+    try:
+        return MessageSesion.from_str(unified_msg_origin)
+    except Exception:  # noqa: BLE001 - 外部传进来的乱串不该炸
+        return None
+
+
+def platform_of(context: Any, session: MessageSesion) -> tuple[Any, str]:
+    """按 ``platform_id`` 找平台适配器，返回 ``(实例, 适配器名)``。
+
+    找不到时返回 ``(None, "")``。``platform_id`` 是配置里的平台实例 ID，
+    适配器名才是 ``qq_official`` / ``aiocqhttp`` 这类类型名（``meta().name``）。
+    """
+    manager = getattr(context, "platform_manager", None)
+    platforms = getattr(manager, "platform_insts", None) or []
+    for platform in platforms:
+        try:
+            meta = platform.meta()
+        except Exception:  # noqa: BLE001 - 个别适配器自检失败就当没这个平台
+            continue
+        if str(getattr(meta, "id", "") or "") == session.platform_id:
+            return platform, str(getattr(meta, "name", "") or "")
+    return None, ""
+
+
+def platform_name_of(context: Any, unified_msg_origin: str) -> str:
+    """``unified_msg_origin`` 对应的平台适配器名（``qq_official`` 等）；查不到返回空串。"""
+    session = parse_session(unified_msg_origin)
+    if session is None:
+        return ""
+    return platform_of(context, session)[1]
+
+
+def prime_qq_official_scene(context: Any, unified_msg_origin: str) -> bool:
+    """主动发消息前，把会话场景补进 QQ 官方适配器的缓存。
+
+    ``qq_official`` / ``qq_official_webhook`` 的 ``send_by_session`` 只有在
+    ``_session_scene`` 里认得出这个会话时才允许群主动发送（否则整条跳过、只留一行
+    warning）。这份缓存只活在进程里、由适配器收到消息时自己写 —— AstrBot 重启后
+    群里还没人说话、cron 先到，主动推送就会被静默丢掉。这里按会话的 message_type
+    补一份（群与频道都走 ``GroupMessage``；适配器已经记过 ``channel`` 时不动它）。
+
+    Returns:
+        是否真的补了（平台不是 QQ 官方、适配器不支持、或已经记过时返回 ``False``）。
+    """
+    session = parse_session(unified_msg_origin)
+    if session is None:
+        return False
+    platform, name = platform_of(context, session)
+    if platform is None or name not in QQ_OFFICIAL_PLATFORMS:
+        return False
+    remember = getattr(platform, "remember_session_scene", None)
+    if not callable(remember):
+        return False
+    known = getattr(platform, "_session_scene", None)
+    if isinstance(known, dict) and known.get(session.session_id):
+        return False
+    scene = "friend" if session.message_type == MessageType.FRIEND_MESSAGE else "group"
+    try:
+        remember(session.session_id, scene)
+    except Exception:  # noqa: BLE001 - 适配器内部结构变了也不该挡住发送
+        return False
+    return True
+
+
 #: 状态命令会把生效地址发到群里，所以地址脱敏由 :mod:`panel` 统一处理
 #: （``?key=***``、userinfo 里的密码也会打码）。
 
@@ -381,6 +453,7 @@ class Plugin0528V2(Star):
             store_provider=self._ensure_store,
             pool_provider=lambda: self._pool,
             send_text=self._send_to_chat,
+            platform_name=self._platform_name,
             dashboard_base_provider=self._dashboard_base,
         )
         #: 最近一次手动写入 / 移除 alkaid0 cron 钩子的结果（面板与状态命令展示）。
@@ -391,6 +464,7 @@ class Plugin0528V2(Star):
         self._proactive = proactive_mod.ProactiveRelay(
             settings_provider=self._settings,
             send_text=self._send_to_chat,
+            platform_name=self._platform_name,
         )
 
     # ------------------------------------------------------------ 生命周期
@@ -770,11 +844,29 @@ class Plugin0528V2(Star):
         logger.info("%s: %s", LOG_PREFIX, self._hook_sync_note)
         return True
 
+    def _platform_name(self, unified_msg_origin: str) -> str:
+        """这个会话的平台适配器名（主动推送据此判断能不能分段）。"""
+        try:
+            return platform_name_of(self.context, unified_msg_origin)
+        except Exception:  # noqa: BLE001 - 查不到就当普通平台，按配置走
+            return ""
+
     async def _send_to_chat(self, unified_msg_origin: str, text: str) -> bool:
-        """主动往聊天里发一段文本（cron 回合转发用）。"""
+        """主动往聊天里发一段文本（cron 回合转发用）。
+
+        QQ 官方机器人（``qq_official`` / ``qq_official_webhook``）先补一次会话场景：
+        适配器的 ``send_by_session`` 只认它缓存过的场景，进程重启后这份缓存是空的，
+        群消息在没人说话前发主动消息会被整条跳过（见 :func:`prime_qq_official_scene`）。
+        """
         if not text.strip():
             return False
         try:
+            if prime_qq_official_scene(self.context, unified_msg_origin):
+                logger.info(
+                    "%s: 已把会话场景补进 QQ 官方适配器（%s）",
+                    LOG_PREFIX,
+                    unified_msg_origin,
+                )
             chain = MessageChain().message(text)
             sent = await self.context.send_message(unified_msg_origin, chain)
         except Exception as exc:  # noqa: BLE001 - 平台不支持 / 会话失效都只记日志
