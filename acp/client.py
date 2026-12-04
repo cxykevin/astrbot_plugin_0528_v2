@@ -207,7 +207,7 @@ class ACPClient:
         try:
             await self._send(acp.jsonrpc_request(request_id, method, params))
             return await asyncio.wait_for(future, timeout=wait)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise ACPTimeoutError(
                 f"{self.name}：请求 {method} 超时（{wait:g}s）"
             ) from None

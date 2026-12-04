@@ -2,11 +2,12 @@
 
 当前职责：
 
-1. **前置插件管理**：启动时确保 ``astrbot_plugin_libi18nject``（WebUI 文案注入）与
-   ``astrbot_plugin_librunner``（Agent Runner 注入接口）就绪 —— 缺失就自动下载并
-   就地启用，装不上则停止工作并把原因交给 WebUI（见 :mod:`prerequisite`）；
-2. **注册自定义执行器**：用 librunner 注册 ``alkaid0`` 执行器（见 :mod:`agent_runner`）。
-   在 WebUI 的「AI → Agent 执行方式」里选中它之后，群消息就交给 alkaid0 处理
+1. **前置插件管理**：启动时确保 ``astrbot_plugin_libi18nject``（WebUI 文案注入）就绪
+   —— 缺失就自动下载并就地启用，装不上则停止工作并把原因交给 WebUI
+   （见 :mod:`prerequisite`）；
+2. **注册原生 AgentRuntime**：用 AstrBot 4.30 的 ``context.agent.register_runtime``
+   注册 ``alkaid0``（见 :mod:`runtime`）。在 WebUI 的「AI → Agent 执行方式」里
+   选中它之后，群消息就交给 alkaid0 处理
    （ACP v2 over WebSocket）；同一个群里**同时只跑一轮**，这一轮期间别人插的话排队
    攒批（见 :mod:`turn_queue`，插话顺手记进 SQLite，服务端半路被停掉也不丢）；
 3. **连接池**：一个群一条 WebSocket 连接、一个活跃 ACP 会话，群空闲超时后自动回收
@@ -28,6 +29,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -61,7 +63,7 @@ from .turn_queue import TurnQueue
 PLUGIN_NAME = "astrbot_plugin_0528_v2"
 
 #: 插件版本（与 metadata.yaml 的 version 保持一致）。
-PLUGIN_VERSION = "v0.6.0"
+PLUGIN_VERSION = "v0.7.0"
 
 #: 日志前缀。
 LOG_PREFIX = prerequisite_mod.LOG_PREFIX
@@ -427,8 +429,12 @@ class Plugin0528V2(Star):
         self._turn_queue: TurnQueue | None = None
         #: 启动时从库里恢复回来的插话条数（状态命令展示用）。
         self._restored_pending = 0
-        #: ``alkaid0`` 执行器是否已注册进 librunner。
+        #: ``alkaid0`` 是否已注册成 AstrBot 原生 AgentRuntime。
         self._runner_registered = False
+        #: 注册进 ``context.agent`` 的 runtime 实例（terminate 时关闭并摘掉）。
+        self._runtime: Any = None
+        #: 是否已把 alkaid0 注入内核的「执行器」配置元数据（4.30 没有 schema API）。
+        self._runtime_meta_injected = False
         #: WebUI 配置面板（配置树 + 保存接口），initialize 时注册路由。
         self._panel = panel_mod.PanelService(
             self.plugin_config,
@@ -469,14 +475,14 @@ class Plugin0528V2(Star):
 
     # ------------------------------------------------------------ 生命周期
     async def initialize(self) -> None:
-        """插件启用：先确保两个前置插件就绪，再注册执行器、拉起连接池。"""
+        """插件启用：先确保前置插件就绪，再注册 AgentRuntime、拉起连接池。"""
         self._panel.register(self.context)
         self._remote_config.register(self.context)
         self._register_wakeup_route()
         await self._ensure_prerequisites()
         self._ensure_pool()
         self._ensure_queue()
-        self._register_runner()
+        self._register_runtime()
         # 让其它插件能 ``from ... .api import wake``：登记本实例（热重载会覆盖）
         wake_api.register_service(self)
         await self._hook.sync()
@@ -485,14 +491,14 @@ class Plugin0528V2(Star):
     async def terminate(self) -> None:
         """插件停用：先撤自己的注册与连接，再释放就地拉起的前置实例。
 
-        顺序不能反：执行器注册与连接都是「业务」，要在前置（librunner / libi18nject）
+        顺序不能反：AgentRuntime 注册与连接都是「业务」，要在前置（libi18nject）
         还在的时候撤销；随后再逆序释放前置实例。
         """
         wake_api.unregister_service(self)
         self._panel.unregister(self.context)
         self._remote_config.unregister(self.context)
         self._unregister_wakeup_route()
-        self._unregister_runner()
+        await self._unregister_runner()
         await self._hook.stop()
         await self._shutdown_pool()
         # 队列里还排着的插话留在库里，下次启动捞回来接着处理（见 _ensure_queue）
@@ -1086,11 +1092,11 @@ class Plugin0528V2(Star):
         closed = await pool.close_all(reason="插件停用")
         logger.info("%s: 已断开 %d 条 ACP 连接", LOG_PREFIX, closed)
 
-    def _register_runner(self) -> bool:
-        """把 ``alkaid0`` 执行器注册进 librunner。
+    def _register_runtime(self) -> bool:
+        """把 ``alkaid0`` 注册成 AstrBot 4.30 原生 ``AgentRuntime``。
 
-        librunner 不在场（例如关掉了「强制前置插件」又没装）时只记警告，不抛异常 ——
-        插件其余部分仍然可用。
+        不再依赖 librunner：内核 ``AgentRequestSubStage`` 看到 ``agent.runtime``
+        在 ``context.agent`` 的 runtime 表里，就会把消息交给本 runtime。
 
         Returns:
             是否注册成功。
@@ -1098,29 +1104,35 @@ class Plugin0528V2(Star):
         if self._runner_registered:
             return True
         try:
-            from data.plugins.astrbot_plugin_librunner.api import register_runner
-        except Exception as exc:  # noqa: BLE001 - 前置缺席时不该拖垮插件
-            logger.warning("%s: 无法导入 librunner，跳过执行器注册（%s）", LOG_PREFIX, exc)
-            return False
+            from .runtime import Alkaid0Runtime
 
-        try:
-            register_runner(
-                runner_mod.RUNNER_TYPE,
-                factory=lambda: runner_mod.Alkaid0Runner(
-                    self._ensure_pool(),
-                    self.plugin_config,
-                    self._ensure_queue(),
-                    context=self.context,
-                ),
-                config_default=dict(runner_mod.RUNNER_CONFIG_DEFAULT),
-                config_metadata=dict(runner_mod.RUNNER_CONFIG_METADATA),
-                label=runner_mod.RUNNER_LABEL,
-                description=runner_mod.RUNNER_DESCRIPTION,
-                owner=PLUGIN_NAME,
+            agent = getattr(self.context, "agent", None)
+            register = getattr(agent, "register_runtime", None)
+            if not callable(register):
+                logger.warning(
+                    "%s: 当前 AstrBot 不提供 AgentRuntime 注册接口（需要 >=4.30.0），"
+                    "跳过注册",
+                    LOG_PREFIX,
+                )
+                return False
+
+            runtime = Alkaid0Runtime(
+                self._ensure_pool(),
+                self.plugin_config,
+                context=self.context,
             )
+            try:
+                register(runner_mod.RUNNER_TYPE, runtime)
+            except ValueError:
+                # 热重载时同名 runtime 还在：替换内部注册表（内核没有 unregister）。
+                runtimes = getattr(agent, "_runtimes", None)
+                if not isinstance(runtimes, dict):
+                    raise
+                runtimes[runner_mod.RUNNER_TYPE] = runtime
+            self._runtime = runtime
         except Exception as exc:  # noqa: BLE001 - 注册失败只上报，不影响插件启用
             logger.error(
-                "%s: 注册执行器 %s 失败：%s",
+                "%s: 注册 AgentRuntime %s 失败：%s",
                 LOG_PREFIX,
                 runner_mod.RUNNER_TYPE,
                 exc,
@@ -1129,25 +1141,235 @@ class Plugin0528V2(Star):
             return False
 
         self._runner_registered = True
+        self._inject_runtime_metadata()
         logger.info(
-            "%s: 已注册执行器 %s（WebUI「AI → Agent 执行方式」可选）",
+            "%s: 已注册 AgentRuntime %s（WebUI「AI → Agent 执行方式」可选）",
             LOG_PREFIX,
             runner_mod.RUNNER_TYPE,
         )
         return True
 
-    def _unregister_runner(self) -> None:
-        """撤销执行器注册（owner 必须一致，否则 librunner 会拒绝）。"""
+    #: 这些插件字段不放进 WebUI 的「Alkaid0 配置」分组（属于插件安装 / 前置管理）。
+    _RUNTIME_SCHEMA_EXCLUDE = frozenset(
+        {"enforce_prerequisite", "prerequisite_libi18nject_repo", "plugin_wakeup"}
+    )
+
+    def _runtime_config_group(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """构造执行器面板里的「Alkaid0 配置」分组与切换时的默认值。
+
+        4.30 把每个执行器的配置项放在 ``ai_group.metadata.<type>_runner`` 里，
+        由 ``condition`` 按 ``agent.runtime`` 显示；只补下拉框不补这个分组，
+        选中 alkaid0 后配置页就是一片空白。字段直接取插件 ``_conf_schema.json``，
+        以后加配置项不用再改这里。
+
+        Returns:
+            ``(分组元数据, 该执行器的默认配置)``；读不到 schema 时返回空分组。
+        """
+        schema: dict[str, Any] = {}
+        try:
+            schema_path = Path(__file__).with_name("_conf_schema.json")
+            loaded = json.loads(schema_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, Mapping):
+                schema = {
+                    key: value
+                    for key, value in loaded.items()
+                    if isinstance(value, Mapping)
+                    and key not in self._RUNTIME_SCHEMA_EXCLUDE
+                }
+        except Exception as exc:  # noqa: BLE001 - schema 读不到就退化成空分组
+            logger.warning("%s: 读取执行器配置 schema 失败：%s", LOG_PREFIX, exc)
+
+        panel = self._panel_config()
+        panel = dict(panel) if isinstance(panel, Mapping) else {}
+        defaults: dict[str, Any] = {}
+        items: dict[str, Any] = {}
+        for key, spec in schema.items():
+            defaults[key] = panel.get(key, spec.get("default"))
+            entry = {
+                field: spec[field]
+                for field in (
+                    "type",
+                    "description",
+                    "hint",
+                    "options",
+                    "labels",
+                    "secret",
+                    "slider",
+                )
+                if field in spec
+            }
+            entry.setdefault("description", key)
+            entry.setdefault("type", "string")
+            items[f"agent.config.{key}"] = entry
+
+        return (
+            {
+                "description": f"{runner_mod.RUNNER_LABEL} 配置",
+                "type": "object",
+                "condition": {
+                    "provider_settings.enable": True,
+                    "agent.runtime": runner_mod.RUNNER_TYPE,
+                },
+                "items": items,
+            },
+            defaults,
+        )
+
+    def _sync_runtime_i18n(self, group_key: str, group: dict[str, Any]) -> None:
+        """把执行器标题与配置分组的中文文案登记给 libi18nject。
+
+        内核会把 metadata 分组的 ``description`` / ``hint`` 换成 i18n key；前端
+        查不到就显示 ``[MISSING: ...]``。登记成纯文本后前端原样显示，标题词条
+        也补上，避免「执行器」下拉框里出现 key。
+        """
+        try:
+            from data.plugins.astrbot_plugin_libi18nject import api as libi18n
+        except Exception:  # noqa: BLE001 - 前置没加载时不影响插件功能
+            return
+        try:
+            prefix = f"features.config.aiSettings.runners.{runner_mod.RUNNER_TYPE}."
+            summary = f"当前由 {runner_mod.RUNNER_LABEL} 处理 AI 对话。"
+            libi18n.register_i18n_entries(
+                {
+                    "*": {
+                        f"{prefix}title": runner_mod.RUNNER_LABEL,
+                        f"{prefix}summary": summary,
+                        f"{prefix}description": summary,
+                    }
+                },
+                owner=PLUGIN_NAME,
+            )
+            libi18n.register_plain_text_sections(
+                lambda: {group_key: group}, owner=PLUGIN_NAME
+            )
+        except Exception as exc:  # noqa: BLE001 - 文案不影响执行器功能
+            logger.warning("%s: 同步执行器 WebUI 文案失败：%s", LOG_PREFIX, exc)
+
+    def _inject_runtime_metadata(self) -> None:
+        """把 alkaid0 补进内核的「执行器」配置元数据。
+
+        4.30 的 ``register_runtime`` 只更新运行期注册表，WebUI 主配置页的
+        ``agent.runtime`` 下拉框仍然读 ``CONFIG_METADATA_2`` 里的静态 options；
+        不补这一项，用户只能看到 ``astrbot`` / ``dify`` 这些内置执行器。
+        """
+        if self._runtime_meta_injected:
+            return
+        try:
+            from astrbot.core.config import default as core_default
+
+            meta = getattr(core_default, "CONFIG_METADATA_3", None)
+            items = (
+                meta.get("ai_group", {})
+                .get("metadata", {})
+                .get("agent", {})
+                .get("items", {})
+                if isinstance(meta, dict)
+                else {}
+            )
+            spec = items.get("agent.runtime")
+            if not isinstance(spec, dict):
+                return
+            options = spec.get("options")
+            if not isinstance(options, list):
+                options = spec["options"] = []
+            if runner_mod.RUNNER_TYPE in options:
+                self._runtime_meta_injected = True
+                return
+            labels = spec.get("labels")
+            if not isinstance(labels, list):
+                labels = spec["labels"] = []
+            options.append(runner_mod.RUNNER_TYPE)
+            labels.append(runner_mod.RUNNER_LABEL)
+            defaults = spec.get("runtime_defaults")
+            if not isinstance(defaults, dict):
+                defaults = spec["runtime_defaults"] = {}
+            group, runtime_defaults = self._runtime_config_group()
+            defaults[runner_mod.RUNNER_TYPE] = runtime_defaults
+            metadata = meta["ai_group"]["metadata"]
+            group_key = f"{runner_mod.RUNNER_TYPE}_runner"
+            metadata[group_key] = group
+            self._runtime_group_key = group_key
+            self._sync_runtime_i18n(group_key, group)
+            self._runtime_meta_injected = True
+            logger.info(
+                "%s: 已把 %s 加入 WebUI「执行器」下拉框（分组 %s，%d 个字段）",
+                LOG_PREFIX,
+                runner_mod.RUNNER_TYPE,
+                group_key,
+                len(group.get("items") or {}),
+            )
+        except Exception as exc:  # noqa: BLE001 - 元数据注入失败不影响消息链路
+            logger.warning("%s: 注入执行器配置元数据失败：%s", LOG_PREFIX, exc)
+
+    def _restore_runtime_metadata(self) -> None:
+        """停用时把注入的 options / labels / defaults 摘掉。"""
+        if not self._runtime_meta_injected:
+            return
+        self._runtime_meta_injected = False
+        try:
+            from astrbot.core.config import default as core_default
+
+            meta = getattr(core_default, "CONFIG_METADATA_3", None)
+            items = (
+                meta.get("ai_group", {})
+                .get("metadata", {})
+                .get("agent", {})
+                .get("items", {})
+                if isinstance(meta, dict)
+                else {}
+            )
+            spec = items.get("agent.runtime")
+            if not isinstance(spec, dict):
+                return
+            options = spec.get("options")
+            labels = spec.get("labels")
+            if isinstance(options, list):
+                try:
+                    index = options.index(runner_mod.RUNNER_TYPE)
+                except ValueError:
+                    index = -1
+                if index >= 0:
+                    options.pop(index)
+                    if isinstance(labels, list) and index < len(labels):
+                        labels.pop(index)
+            defaults = spec.get("runtime_defaults")
+            if isinstance(defaults, dict):
+                defaults.pop(runner_mod.RUNNER_TYPE, None)
+            group_key = getattr(self, "_runtime_group_key", "")
+            if group_key and isinstance(meta, dict):
+                metadata = meta.get("ai_group", {}).get("metadata", {})
+                if isinstance(metadata, dict):
+                    metadata.pop(group_key, None)
+            self._runtime_group_key = ""
+            try:
+                from data.plugins.astrbot_plugin_libi18nject import api as libi18n
+
+                libi18n.unregister(owner=PLUGIN_NAME)
+            except Exception:  # noqa: BLE001 - 前置不在时不用清理
+                pass
+        except Exception as exc:  # noqa: BLE001 - 还原失败只记日志
+            logger.warning("%s: 还原执行器配置元数据失败：%s", LOG_PREFIX, exc)
+
+    async def _unregister_runner(self) -> None:
+        """关闭并摘掉注册进 ``context.agent`` 的 runtime。"""
+        self._restore_runtime_metadata()
         if not self._runner_registered:
             return
         self._runner_registered = False
+        runtime, self._runtime = self._runtime, None
+        if runtime is not None:
+            try:
+                await runtime.close()
+            except Exception as exc:  # noqa: BLE001 - 关闭失败不影响卸载流程
+                logger.warning("%s: 关闭 AgentRuntime 失败：%s", LOG_PREFIX, exc)
         try:
-            from data.plugins.astrbot_plugin_librunner.api import unregister_runner
-
-            unregister_runner(runner_mod.RUNNER_TYPE, owner=PLUGIN_NAME)
-            logger.info("%s: 已注销执行器 %s", LOG_PREFIX, runner_mod.RUNNER_TYPE)
+            agent = getattr(self.context, "agent", None)
+            runtimes = getattr(agent, "_runtimes", None)
+            if isinstance(runtimes, dict):
+                runtimes.pop(runner_mod.RUNNER_TYPE, None)
+            logger.info("%s: 已注销 AgentRuntime %s", LOG_PREFIX, runner_mod.RUNNER_TYPE)
         except Exception as exc:  # noqa: BLE001 - 注销失败不影响卸载流程
-            logger.warning("%s: 注销执行器失败：%s", LOG_PREFIX, exc)
+            logger.warning("%s: 注销 AgentRuntime 失败：%s", LOG_PREFIX, exc)
 
     # ------------------------------------------------------------ 状态命令
     @filter.command("0528v2")
@@ -1181,7 +1403,7 @@ class Plugin0528V2(Star):
         )
 
         lines.append(
-            f"执行器 {runner_mod.RUNNER_TYPE}: "
+            f"AgentRuntime {runner_mod.RUNNER_TYPE}: "
             f"{'已注册' if self._runner_registered else '未注册'}"
         )
         auto = (

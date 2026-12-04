@@ -56,7 +56,6 @@ SECRET_PARAMS = frozenset(
 RELOAD_KEYS = frozenset(
     {
         "enforce_prerequisite",
-        "prerequisite_librunner_repo",
         "prerequisite_libi18nject_repo",
     }
 )
@@ -81,10 +80,9 @@ GROUP_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "prerequisites",
         "前置插件",
-        "管理本插件依赖的两个前置：librunner（执行器注入）与 libi18nject（WebUI 文案）。",
+        "管理本插件依赖的前置插件（libi18nject，WebUI 文案）。alkaid0 已走内核原生 AgentRuntime。",
         (
             "enforce_prerequisite",
-            "prerequisite_librunner_repo",
             "prerequisite_libi18nject_repo",
         ),
     ),
@@ -106,6 +104,7 @@ GROUP_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "控制过程消息、思考过程、at / CQ 码解析与上下文感知是否生效。",
         (
             "echo_events",
+            "native_render",
             "proactive_segment",
             "show_thought",
             "at_parse_enable",

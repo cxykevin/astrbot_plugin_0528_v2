@@ -2,20 +2,16 @@
   "metadata": {
     "display_name": "0528 v2 · Alkaid0 Relay",
     "short_desc": "Relay AstrBot group chats to the Alkaid0 coding agent.",
-    "desc": "Hands AstrBot messages to the Alkaid0 coding agent: registers the alkaid0 runner, keeps one ACP v2 (WebSocket) connection and session per group, reclaims idle connections, and auto-installs the two prerequisite plugins (astrbot_plugin_librunner / astrbot_plugin_libi18nject) at startup."
+    "desc": "Relay AstrBot conversations to the Alkaid0 Coding Agent: register alkaid0 as a native AstrBot 4.30 AgentRuntime, keep one ACP v2 (WebSocket) connection and session per conversation, and reap idle ones; the only prerequisite (astrbot_plugin_libi18nject) is auto-installed and activated when missing."
   },
   "config": {
     "enforce_prerequisite": {
       "description": "Enforce prerequisite plugins (disable this plugin if missing)",
-      "hint": "This plugin depends on astrbot_plugin_librunner (runner injection) and astrbot_plugin_libi18nject (WebUI text injection). When enabled, startup checks both prerequisites, installs missing ones with gh/git clone and activates them in place without restarting AstrBot. If installation fails, this plugin is disabled and the reason appears under failed plugins. When disabled, the plugin still starts without the prerequisites (some features may be unavailable)."
-    },
-    "prerequisite_librunner_repo": {
-      "description": "Prerequisite source: librunner",
-      "hint": "GitHub owner/repo or a full git URL used to install astrbot_plugin_librunner (useful for mirrors or intranet hosts). Only used when the prerequisite is missing and enforcement is enabled."
+      "hint": "This plugin depends on astrbot_plugin_libi18nject (WebUI text injection). AstrBot 4.30 runs alkaid0 through the native AgentRuntime, so librunner is no longer needed. When enabled, the prerequisite is checked at startup, cloned and activated in place if missing (without restarting AstrBot); if that fails the plugin stops and reports the reason in the plugin page. When disabled it starts even without the prerequisite (some features may be unavailable)."
     },
     "prerequisite_libi18nject_repo": {
       "description": "Prerequisite source: libi18nject",
-      "hint": "GitHub owner/repo or a full git URL used to install astrbot_plugin_libi18nject (useful for mirrors or intranet hosts). It is a prerequisite of librunner and is installed first."
+      "hint": "GitHub owner/repo or a full git URL (mirror/intranet) used to auto-install astrbot_plugin_libi18nject. Only used when the prerequisite is missing and forced prerequisites are enabled."
     },
     "acp_url": {
       "description": "Alkaid0 ACP URL (WebSocket)",
@@ -36,6 +32,10 @@
     "echo_events": {
       "description": "Echo progress events (tool calls / sub-agents / background tasks)",
       "hint": "Send Alkaid0 progress events to the chat: tool calls (with status and background task ID), sub-agent switches, and background task completion. Each status is sent once; streaming previews are not echoed. When disabled, only the final answer is sent (tool approval prompts are not affected). The runner panel takes precedence."
+    },
+    "native_render": {
+      "description": "Render replies through AstrBot Core (streaming)",
+      "hint": "When enabled (default), text and tool status are sent by AstrBot 4.30's present_turn with streaming; meme / CQ / at parsing is disabled in this mode. Disable to let this plugin send replies itself and keep meme / CQ / at, at the cost of Core streaming. The runner panel value takes precedence."
     },
     "proactive_segment": {
       "description": "Stream proactive pushes in segments",
@@ -77,10 +77,10 @@
       "description": "Allow external hook grants",
       "hint": "When enabled, /wakeup and other external entry points may pass auto_approve (true or a tool list) to approve only that external turn. The master switch still applies."
     },
-  "plugin_wakeup": {
-    "description": "Other plugins allowed to wake the bot",
-    "hint": "Key = caller plugin name, value = system prompt: either a plain string or an object (system_prompt / enabled / reply_to_chat); {prompt} is replaced by the caller's text. Plugins not listed here cannot wake the bot."
-  },
+    "plugin_wakeup": {
+      "description": "Other plugins allowed to wake the bot",
+      "hint": "Key = caller plugin name, value = system prompt: either a plain string or an object (system_prompt / enabled / reply_to_chat); {prompt} is replaced by the caller's text. Plugins not listed here cannot wake the bot."
+    },
     "wakeup_enable": {
       "description": "Enable the HTTP wake-up hook (cronjob)",
       "hint": "The wake-up endpoint reuses AstrBot's own Web port (/api/v1/plugins/extensions/astrbot_plugin_0528_v2/wakeup); no extra port is opened. It accepts a session ID, resumes every conversation bound to that session and only answers once the connections have actually received this turn's updates. A one-click install turns this switch on."

@@ -834,7 +834,7 @@ class WakeupHookService:
 
         try:
             await asyncio.wait_for(ready.wait(), timeout=max(5.0, settings.wait_sec))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             task.cancel()
             raise RuntimeError(
                 f"等待续接会话超时（{settings.wait_sec:g}s）"
@@ -891,7 +891,7 @@ class WakeupHookService:
                 params = await asyncio.wait_for(
                     queue.get(), timeout=min(1.0, remaining)
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
             update = _update_of(params, session_id)

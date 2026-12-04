@@ -3,10 +3,11 @@
 > AstrBot ↔ **Alkaid0 Coding Agent** 中继插件：把 AstrBot 的「Agent 执行器」接到 alkaid0 上，
 > 走 **ACP（Agent Client Protocol）v2 over WebSocket**。
 
-当前版本（v0.6.0）做了这些事：
+当前版本（v0.7.0）做了这些事（需要 AstrBot ≥ 4.30）：
 
-1. **注册执行器**：启动时用前置插件 librunner 注册名为 `alkaid0` 的执行器 ——
-   在 WebUI「AI → Agent 执行方式」里选中它，群消息就交给 alkaid0 处理；
+1. **注册原生 AgentRuntime**：启动时用 `context.agent.register_runtime()` 注册名为
+   `alkaid0` 的运行时 —— 在 WebUI「AI → Agent 执行方式」里选中它，群消息就交给
+   alkaid0 处理；不再依赖 librunner，也不再 patch 内核；
 2. **按群维护连接 + 群内串行**：**一个群 = 一条 WebSocket 连接 = 一个活跃 ACP 会话**
    （连接懒建立：某个群的第一条消息才连）。同一个群里**同时只跑一轮**：这一轮期间别人
    插的话先排队，等这一轮结束时**攒成一批**交给最早等着的那个接着跑（一次思考、一条回复），
@@ -47,7 +48,7 @@
     `/aworkdir reset` 回到模板默认。
 12. **请求注入**：照 AstrBot 全局的 `provider_settings` 给发往 alkaid0 的提示词补上
     `prompt_prefix`、`[Reminder: @昵称(用户ID)]`（`identifier`）与 `Group name: 群名`
-    （`group_name_display`）—— 走第三方执行器时内核不会替我们做这些。
+    （`group_name_display`）—— 接入 alkaid0 时由本插件补上这些。
     发出去之前会去掉消息最前面的 `/`（`/hello` → `hello`，否则会被 alkaid0 当成远端斜杠
     命令执行），去掉后按普通消息照常注入；`/acmd` 是显式发命令，不经过这里。
 13. **工具审批：默认等 `/aapprove`，也可按策略直通**：默认仍把请求挂起、往聊天里发
@@ -144,13 +145,13 @@ AstrBot 内核没有插件级依赖声明（`metadata.yaml` 只支持 pip `requi
 | 检测 | 看 `data/plugins/<前置名>/metadata.yaml` 是否存在（只看文件，不要求内核已加载） |
 | 自动安装 | 缺失时先 `gh repo clone <owner/repo>`（复用你已登录的 gh），失败回退 `git clone <完整 URL>`；每条命令最长等 60 秒 |
 | 就地启用 | 装好后在同一个 `Context` 上实例化前置的 `Star` 类并调用 `initialize()` —— **不重启 AstrBot 主进程** |
-| 继续启用 | 两个前置都就绪后，本插件照常初始化（注册执行器 + 拉起连接池） |
+| 继续启用 | 前置就绪后，本插件照常初始化（注册 AgentRuntime + 拉起连接池） |
 | 失败上报 | 装不上则**停止工作**并抛出 `PrerequisiteError`，AstrBot 把它记进插件页的「加载失败插件」 |
 
 依赖链与安装顺序（`DEFAULT_PREREQUISITES` 的顺序即安装/激活顺序）：
 
 ```
-libi18nject  ←  librunner  ←  astrbot_plugin_0528_v2
+libi18nject  ←  astrbot_plugin_0528_v2   （alkaid0 走内核原生 AgentRuntime）
 ```
 
 其他要点：
@@ -158,8 +159,8 @@ libi18nject  ←  librunner  ←  astrbot_plugin_0528_v2
 - 自动安装**每个进程只尝试一次**，结果记录在
   `data/plugin_data/astrbot_plugin_0528_v2/prerequisite.json`，反复重载不会反复克隆；
 - 换源（内网 / 镜像）改配置里的「前置插件来源」即可；
-- `terminate()` 时本插件先注销自己的执行器、断开全部 ACP 连接，再把自己就地拉起的
-  前置实例**逆序**释放（先 librunner 后 libi18nject），不留补丁。
+- `terminate()` 时本插件先注销自己的 AgentRuntime、断开全部 ACP 连接，再把自己
+  就地拉起的前置实例释放（libi18nject），不留补丁。
 
 ---
 
@@ -207,7 +208,7 @@ libi18nject  ←  librunner  ←  astrbot_plugin_0528_v2
 
 ```
 astrbot_plugin_0528_v2/
-├── main.py            插件主体：前置检查 + 注册执行器 + 连接池生命周期 + `/0528v2` `/actx` `/areset` `/aclean` `/astop` `/aapprove` `/amodel` `/aeffort` `/aresume` `/aworkdir` `/acmd` `/acron`
+├── main.py            插件主体：前置检查 + 注册 AgentRuntime + 连接池生命周期 + `/0528v2` `/actx` `/areset` `/aclean` `/astop` `/aapprove` `/amodel` `/aeffort` `/aresume` `/aworkdir` `/acmd` `/acron`
 ├── api.py             给其它 AstrBot 插件的唤醒接口：`wake(plugin, session, prompt)` + 进程级共享登记
 ├── plugin_wakeup.py   「插件唤醒」配置解析：谁能唤 / 系统提示词 / 回复是否发到群
 ├── agent_runner.py    Alkaid0Runner（一轮对话 → 一次 ACP prompt turn）+ `run_slash_command`（一轮命令）
@@ -252,13 +253,13 @@ astrbot_plugin_0528_v2/
 | 配置项 | 取值 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `enforce_prerequisite` | bool | `true` | 前置缺失时是否强制处理：开启则尝试自动安装（装不上就停用本插件并把原因显示在插件页）；关闭则只记警告并照常启用 |
-| `prerequisite_librunner_repo` | 字符串 | `cxykevin/astrbot_plugin_librunner` | 自动安装 librunner 时使用的来源，也可写完整 git 地址（内网 / 镜像） |
-| `prerequisite_libi18nject_repo` | 字符串 | `cxykevin/astrbot_plugin_libi18nject` | 自动安装 libi18nject 时使用的来源（它是 librunner 的前置，会先装） |
+| `prerequisite_libi18nject_repo` | 字符串 | `cxykevin/astrbot_plugin_libi18nject` | 自动安装 libi18nject 时使用的来源，也可写完整 git 地址（内网 / 镜像） |
 | `acp_url` | 字符串 | `ws://127.0.0.1:7433/acp` | alkaid0 的 ACP WebSocket 地址，形如 `ws://127.0.0.1:7433/acp?key=<key>` |
 | `workspace_template` | 字符串 | `/root/alkaid0/{groupid}` | 每个群的工作目录模板；开会话（`session/new`）和续接（`session/resume`）都用它作为 `cwd`。第一个占位符之前那段是「模板根」（须已存在），子目录会被自动建出来（`fs/mkdir`） |
 | `idle_timeout_sec` | int | `1800` | 群空闲这么久就回收连接；`0` 表示不自动回收 |
 | `turn_timeout_sec` | int | `900` | 提交 prompt 后最多等多久（等到本轮 `idle`） |
 | `echo_events` | bool | `true` | 是否把过程消息（工具调用 / 子 Agent / 后台任务结束）回显到聊天里；关闭后只发最终答复（工具审批提示始终发） |
+| `native_render` | bool | `true` | 回复交给 AstrBot 4.30 的 `present_turn` 渲染（流式）；关闭后由本插件自己发送，保留表情包 / CQ / at |
 | `proactive_segment` | bool | `true` | 主动推送（cron / 其它客户端 / 唤醒钩子）是否边收边切段发；关闭后整轮攒成一条再发。QQ 官方机器人（`qq_official` / `qq_official_webhook`）不看这个开关，始终整轮一条（主动消息有配额） |
 | `show_thought` | bool | `false` | 是否把思考过程作为 reasoning 消息一起发出 |
 | `at_parse_enable` | bool | `false` | 是否把回复里的 `@昵称(QQ号)` / `@QQ号` / `@(QQ号)` 解析成真正的 at（只取号码，昵称不参与）。只在群聊、且上游是 OneBot（`aiocqhttp`）时生效；私聊与其它平台保持原文 |
@@ -385,7 +386,7 @@ result = await wake(
 # 配置面板（字段树 / 类型校验 / 凭证脱敏与还原 / 保存回滚 / 路由注册 / i18n 完整性）、
 # alkaid0 全局配置（config/get|set|reload / 嵌套 patch 脱敏与还原 / 未知字段兼容 /
 # 远程服务与路由 / 树视图静态资源 / i18n 标题区分）、
-# /aworkdir 各分支、执行器注册/注销、状态文本、schema 一致性、
+# /aworkdir 各分支、AgentRuntime 注册/注销、状态文本、schema 一致性、
 # 插件唤醒（配置解析 / 系统提示词 / 未授权拒绝 / 占门排队 / API 登记与注销）
 uv run python data/plugins/astrbot_plugin_0528_v2/selftest.py
 
@@ -397,7 +398,7 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
 
 | 手段 | 看什么 |
 | --- | --- |
-| 聊天里 `/0528v2` | 两个前置是否已安装 / 已由内核加载、执行器是否已注册、当前几条 ACP 连接（每条的会话 ID / 当前模型 / 是否跑着一轮 / 插话排队几条 / 空闲秒数 / 工作目录）、群内闸门排了多少插话（启动时从库里恢复了几条）、会话记录条数与库路径 |
+| 聊天里 `/0528v2` | 前置是否已安装 / 已由内核加载、AgentRuntime 是否已注册、当前几条 ACP 连接（每条的会话 ID / 当前模型 / 是否跑着一轮 / 插话排队几条 / 空闲秒数 / 工作目录）、群内闸门排了多少插话（启动时从库里恢复了几条）、会话记录条数与库路径 |
 | 插件页 →「Alkaid0 全局配置」 | 直接读取 / 修改 alkaid0 的全局配置（树 + JSON 双模式）；只提交改动项，`***` 自动脱敏；改 `Server.host` / `port` / `key` / `path` 后需重启 alkaid0 并同步本插件 ACP 地址 |
 | 聊天里 `/amodel` | 本群会话可选的模型（`← 当前` 标出正在用的那个），以及怎么切；`/amodel 1`、`/amodel <名字>`、`/amodel 1/a` 都能切 |
 | 聊天里 `/aeffort` | 本群会话可选的推理强度（`unset`/`low`/`medium`/`high`/`max`/`xhigh`，`← 当前` 标出正在用的那个）；`/aeffort high`、`/aeffort High` 都行 |
@@ -410,8 +411,7 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
 | 聊天里 `/astop` | 中止本群正在跑的那一轮（思考中 / 跑工具时都行）：回执说明「已请求中止」、这轮的回复会在取消处停下；没在跑时只提示，不会乱发请求 |
 | 聊天里 `/aapprove` | 放行本群当前挂着的工具审批（先看到「⏳ 工具审批：工具名」提示再发）；没有挂起 / 已失效都如实提示 |
 | 聊天里 `/actx` | 本群会话的上下文用量，一行 `context 1% (11801/1024000)`；还没跑过一轮 / 刚 `/areset` / 刚被回收重连时如实说明「没有可报的用量」 |
-| 聊天里 `/librunner` | librunner 侧状态（补丁是否生效、已注册的驱动器列表里应出现 `alkaid0`） |
-| 日志 `grep 0528v2` | `ACP 连接池已启动`、`已注册执行器 alkaid0`、`已建立 ACP 会话`、`已续接 ACP 会话`、`已回收群 … 的连接`、`群 … 正在跑一轮，…的插话先排队（当前 N 条）`、`群 … 上一轮结束，把 N 条插话攒成一批接着跑（…）`、`群 … 这条消息已并进当前这一批里，不单独回话`、`从库里恢复 N 条排队插话`、`/areset 重置群 …`、`把群 … 的 model / thought_level 切成 …`、`/aresume 把群 … 的会话切到 …`、`/acmd 在群 … 执行了 …`、`命令 /compress 结束（stopReason=…）`、`/astop 已请求群 … 中止当前轮（会话 …）`、`/actx 群 … 上报用量 context …`、`/acron 已删除群 … 的定时任务 …` |
+| 日志 `grep 0528v2` | `ACP 连接池已启动`、`已注册 AgentRuntime alkaid0`、`已建立 ACP 会话`、`已续接 ACP 会话`、`已回收群 … 的连接`、`群 … 正在跑一轮，…的插话先排队（当前 N 条）`、`群 … 上一轮结束，把 N 条插话攒成一批接着跑（…）`、`群 … 这条消息已并进当前这一批里，不单独回话`、`从库里恢复 N 条排队插话`、`/areset 重置群 …`、`把群 … 的 model / thought_level 切成 …`、`/aresume 把群 … 的会话切到 …`、`/acmd 在群 … 执行了 …`、`命令 /compress 结束（stopReason=…）`、`/astop 已请求群 … 中止当前轮（会话 …）`、`/actx 群 … 上报用量 context …`、`/acron 已删除群 … 的定时任务 …` |
 | `data/plugin_data/astrbot_plugin_0528_v2/sessions.db` | 每个群记着的 ACP 会话 ID（表 `group_sessions`：`conv_key` / `session_id` / `cwd` / `updated_at`）、**排着队的插话**（表 `turn_queue`：`conv_key` / `label` / `text` / `created_at`）、**工作目录绑定**（表 `conv_workdirs`：`conv_key` / `rel` / `updated_at`）、**已发送消息 ID**（表 `sent_messages`：`conv_key` / `message_id` / `created_at`，每会话最多 32 条）与**消息正文历史**（表 `message_history`：`conv_key` / `message_id` / `speaker` / `text` / `image_count` / `created_at`，每会话最多 512 条） |
 | `data/plugin_data/astrbot_plugin_0528_v2/prerequisite.json` | 每次自动安装的结果（`attempts` / `message` / `activated`） |
 
@@ -535,7 +535,7 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
   视图会在保存前确认。
   「从磁盘重载」会覆盖 alkaid0 内存里的当前值，有未保存草稿时会先提示丢弃；
 - **卸载顺序**：卸载本插件前先在 WebUI 把执行器切回内置 Agent，避免配置里残留
-  `alkaid0` 类型（librunner 会按 `orphan_runner_policy` 降级，但切回去更干净）；
+  `alkaid0` 类型（本插件卸载后该 runtime 不再注册，切回去更干净）；
 - **加载失败时的自救**：插件页的新「配置面板」视图仍可能可用（路由在初始化前置检查
   之前注册）；如果视图也打不开，就直接编辑 `data/config/astrbot_plugin_0528_v2_config.json`，
   保存后重载插件。

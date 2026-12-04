@@ -275,8 +275,20 @@ def _pending_len(text: str) -> int:
     esc_start = text.rfind(_ESC_START, window_start)
     start = max(raw_start, esc_start)
     if start < 0:
+        # 文本尾部可能只到了 `[` / `[C` / `[CQ`（或 `&#91` 的前缀），
+        # rfind 找不到完整的 `[CQ:`，但也要先压住，等下一个增量再判断。
+        for prefix_len in range(1, len(_RAW_START)):
+            if text.endswith(_RAW_START[:prefix_len]):
+                return prefix_len
+        for prefix_len in range(1, len(_ESC_START)):
+            if text.endswith(_ESC_START[:prefix_len]):
+                return prefix_len
         return 0
     tail = text[start:]
+    if _RAW_START.startswith(tail) or _ESC_START.startswith(tail):
+        # 增量只到 `[` / `[C` / `[CQ`（或 `&#91` 的前缀）：先压住，
+        # 否则流式会把 `[` 先发出去，后续 `CQ:...` 就拼不回组件了。
+        return len(tail)
     if tail.startswith(_RAW_START):
         if _RAW_END in tail:
             return 0

@@ -1,9 +1,8 @@
 """前置插件（prerequisite）检查、自动安装与就地激活（多前置版）。
 
-``astrbot_plugin_0528_v2`` 的启动依赖两个前置插件：
-
-1. ``astrbot_plugin_libi18nject`` —— WebUI 文案注入（请求层改写 dashboard 语言包）；
-2. ``astrbot_plugin_librunner`` —— Agent Runner 注入接口（本插件靠它注册自定义执行器）。
+``astrbot_plugin_0528_v2`` 的启动依赖一个前置插件：
+``astrbot_plugin_libi18nject`` —— WebUI 文案注入（请求层改写 dashboard 语言包）。
+AstrBot 4.30 起 alkaid0 执行器走内核原生 ``AgentRuntime``，不再需要 librunner。
 
 AstrBot 内核没有插件级依赖声明（``metadata.yaml`` 只支持 pip ``requirements.txt``），
 因此这里自己实现一套最小可用的前置管理，思路与 librunner 自带的同名模块一致：
@@ -16,7 +15,7 @@ AstrBot 内核没有插件级依赖声明（``metadata.yaml`` 只支持 pip ``re
 4. :func:`ensure_all` —— 上面三步的编排：按 :data:`DEFAULT_PREREQUISITES` 的顺序逐个
    处理（被依赖者在前），全部就绪才算 ``ready``。
 
-与 librunner 版本的差异（刻意的）：
+本实现与旧版前置管理（librunner 自带）的差异：
 
 * 支持**多个前置**，并按列表顺序安装与激活；
 * **总是**调用 :func:`activate`：冷启动时两个前置都不在内核的加载清单里，「文件在」
@@ -48,13 +47,11 @@ from astrbot.api import logger
 #: libi18nject 是 librunner 的前置，所以必须排在 librunner 前面。
 DEFAULT_PREREQUISITES: tuple[tuple[str, str], ...] = (
     ("astrbot_plugin_libi18nject", "cxykevin/astrbot_plugin_libi18nject"),
-    ("astrbot_plugin_librunner", "cxykevin/astrbot_plugin_librunner"),
 )
 
 #: 插件配置项名：允许用户把自动安装来源改成镜像/内网地址。
 REPO_CONFIG_KEYS: dict[str, str] = {
     "astrbot_plugin_libi18nject": "prerequisite_libi18nject_repo",
-    "astrbot_plugin_librunner": "prerequisite_librunner_repo",
 }
 
 #: 单条 clone 命令的超时（秒）。过短会误判慢网络，过长会拖慢 AstrBot 启动。
@@ -308,7 +305,7 @@ async def _run_command(argv: list[str], *, timeout: float) -> tuple[bool, str]:
 
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         with contextlib.suppress(Exception):  # 进程可能已经退出
             process.kill()
         with contextlib.suppress(Exception):

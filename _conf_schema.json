@@ -3,19 +3,13 @@
         "description": "强制前置插件（缺失则停用本插件）",
         "type": "bool",
         "default": true,
-        "hint": "本插件依赖 astrbot_plugin_librunner（执行器注入接口）与 astrbot_plugin_libi18nject（WebUI 文案注入）。开启时：启动先检查这两个前置，缺失就自动 gh/git clone 装上并就地启用（不会重启 AstrBot 主进程）；装不上就停用本插件，并把原因显示在插件页的「加载失败插件」里。关闭后即便缺前置也照常启用（功能可能不完整）。"
-    },
-    "prerequisite_librunner_repo": {
-        "description": "前置插件来源：librunner",
-        "type": "string",
-        "default": "cxykevin/astrbot_plugin_librunner",
-        "hint": "自动安装 astrbot_plugin_librunner 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。只有缺少该前置且「强制前置插件」开启时才会用到。"
+        "hint": "本插件依赖 astrbot_plugin_libi18nject（WebUI 文案注入）。AstrBot 4.30 起 alkaid0 执行器走内核原生 AgentRuntime，不再需要 librunner。开启时：启动先检查前置，缺失就自动 gh/git clone 装上并就地启用（不会重启 AstrBot 主进程）；装不上就停用本插件，并把原因显示在插件页的「加载失败插件」里。关闭后即便缺前置也照常启用（功能可能不完整）。"
     },
     "prerequisite_libi18nject_repo": {
         "description": "前置插件来源：libi18nject",
         "type": "string",
         "default": "cxykevin/astrbot_plugin_libi18nject",
-        "hint": "自动安装 astrbot_plugin_libi18nject 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。它是 librunner 的前置，会先于 librunner 安装。"
+        "hint": "自动安装 astrbot_plugin_libi18nject 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。只有缺少该前置且「强制前置插件」开启时才会用到。"
     },
     "acp_url": {
         "description": "Alkaid0 ACP 地址（WebSocket）",
@@ -46,6 +40,12 @@
         "type": "bool",
         "default": true,
         "hint": "把 alkaid0 的过程消息一起发到聊天里：🔧 工具调用（含状态与后台任务号）、🤖 子 Agent 切换、✅ 后台任务结束。同一状态只发一次，工具流式预览不发。关闭后只发最终答复（工具审批提示不受这个开关影响）。以执行器面板为准。"
+    },
+    "native_render": {
+        "description": "回复交给 AstrBot 内核渲染（流式）",
+        "type": "bool",
+        "default": true,
+        "hint": "开启时（默认）正文与工具状态交给 AstrBot 4.30 的 present_turn 统一发送，支持流式输出；表情包 / CQ / at 解析在这种模式下不生效。关闭后由本插件自己发送回复，保留表情包 / CQ / at，但不再走内核流式渲染。以执行器面板为准。"
     },
     "proactive_segment": {
         "description": "主动推送按段流式发送",

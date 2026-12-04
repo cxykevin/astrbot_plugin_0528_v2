@@ -81,6 +81,7 @@ RUNNER_CONFIG_DEFAULT: dict[str, T.Any] = {
     "idle_timeout_sec": DEFAULT_IDLE_TIMEOUT_SEC,
     "turn_timeout_sec": DEFAULT_TURN_TIMEOUT_SEC,
     "echo_events": True,
+    "native_render": True,
     "proactive_segment": True,
     "show_thought": False,
     "at_parse_enable": False,
@@ -124,6 +125,15 @@ RUNNER_CONFIG_METADATA: dict[str, T.Any] = {
         "hint": (
             "把 Alkaid0 的过程消息一起发到聊天里：🔧 工具调用、🤖 子 Agent、"
             "✅ 后台任务结束。关闭后只发最终答复（工具审批提示不受此开关影响）。"
+        ),
+    },
+    "native_render": {
+        "description": "回复交给 AstrBot 内核渲染（流式）",
+        "type": "bool",
+        "hint": (
+            "开启时（默认）正文与工具状态交给 AstrBot 4.30 的 present_turn 统一发送，"
+            "支持流式输出；表情包 / CQ / at 解析在这种模式下不生效。关闭后由本插件"
+            "自己发送回复，保留表情包 / CQ / at，但不再走内核流式渲染。"
         ),
     },
     "proactive_segment": {
@@ -298,6 +308,8 @@ class RunnerSettings:
         idle_timeout_sec: 群空闲回收阈值（秒），``0`` 表示不自动回收。
         turn_timeout_sec: 单轮最大等待秒数。
         echo_events: 是否把过程消息（工具调用 / 子 Agent / 后台任务）回显进回复。
+        native_render: 是否把正文与工具状态交给内核 ``present_turn`` 渲染（流式）；
+            ``False`` 时由本插件自己发送，保留表情包 / CQ / at。
         proactive_segment: 主动推送是否按段流式发送（关闭后整轮攒成一条）。
         show_thought: 是否把思考过程也作为 reasoning 消息发出。
         at_parse_enable: 是否把回复里的 ``@昵称(QQ号)`` 等写法解析成真正的 at。
@@ -315,6 +327,7 @@ class RunnerSettings:
     idle_timeout_sec: float = float(DEFAULT_IDLE_TIMEOUT_SEC)
     turn_timeout_sec: float = float(DEFAULT_TURN_TIMEOUT_SEC)
     echo_events: bool = True
+    native_render: bool = True
     proactive_segment: bool = True
     show_thought: bool = False
     at_parse_enable: bool = False
@@ -352,6 +365,9 @@ class RunnerSettings:
             ),
             echo_events=_as_bool(
                 _pick(provider_config, plugin_config, "echo_events"), True
+            ),
+            native_render=_as_bool(
+                _pick(provider_config, plugin_config, "native_render"), True
             ),
             proactive_segment=_as_bool(
                 _pick(provider_config, plugin_config, "proactive_segment"), True
@@ -394,34 +410,37 @@ class RunnerSettings:
         )
 
 
-# ── 执行器面板（agent_runner.config）───────────────────────────────────
-#: AstrBot 全局配置里执行器面板所在的段。
-AGENT_RUNNER_SECTION = "agent_runner"
+# ── 执行器面板（agent.config / 旧版 agent_runner.config）────────────────
+#: AstrBot 4.30 起执行器配置在 ``agent``；旧版仍在 ``agent_runner``。
+PANEL_SECTIONS: tuple[str, ...] = ("agent", "agent_runner")
 
 
 def panel_config_of(config: T.Any) -> Mapping[str, T.Any] | None:
-    """从 AstrBot 全局配置里取出执行器面板的实配值（``agent_runner.config``）。
+    """从 AstrBot 全局配置里取出执行器面板的实配值。
 
-    消息路径由内核把这一份配置当作 ``provider_config`` 传给 Runner；命令路径
-    （``/0528v2``、``/amodel``、``/aeffort``、``/aresume``、``/acmd``）没有这条路，
-    得自己读 —— 否则会回落到插件配置，两条路解析出的 ACP 地址不一致：同一个群的
-    连接会在两种地址之间被反复「参数已变更」回收重建，缺 key 时直接 401。
+    4.30 的配置根是 ``agent``（``agent.config``）；旧版是 ``agent_runner``。
+    命令路径（``/0528v2``、``/amodel``、``/aeffort``、``/aresume``、``/acmd``）
+    没有内核传来的 ``provider_config``，得自己读 —— 否则会回落到插件配置，
+    两条路解析出的 ACP 地址不一致：同一个群的连接会在两种地址之间被反复
+    「参数已变更」回收重建，缺 key 时直接 401。
 
     Args:
         config: AstrBot 全局配置（``Context.get_config()`` 的返回值）。
 
     Returns:
-        面板配置映射；结构不认识（不是映射、缺 ``agent_runner`` 段或其中的
-        ``config``）时返回 ``None``，由 :meth:`RunnerSettings.from_config`
-        继续回落到插件配置。
+        面板配置映射；结构不认识（不是映射、缺段或其中的 ``config``）时返回
+        ``None``，由 :meth:`RunnerSettings.from_config` 继续回落到插件配置。
     """
     if not isinstance(config, Mapping):
         return None
-    section = config.get(AGENT_RUNNER_SECTION)
-    if not isinstance(section, Mapping):
-        return None
-    panel = section.get("config")
-    return panel if isinstance(panel, Mapping) else None
+    for name in PANEL_SECTIONS:
+        section = config.get(name)
+        if not isinstance(section, Mapping):
+            continue
+        panel = section.get("config")
+        if isinstance(panel, Mapping):
+            return panel
+    return None
 
 
 # ── 事件 → 群键 / 工作目录 ─────────────────────────────────────────────
@@ -994,7 +1013,7 @@ async def run_slash_command(
                     _method, params = await asyncio.wait_for(
                         queue.get(), timeout=min(0.5, remaining)
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
                 update = params.get("update")
@@ -1576,7 +1595,7 @@ class Alkaid0Runner(BaseAgentRunner[AstrAgentContext]):
                     _method, params = await asyncio.wait_for(
                         queue.get(), timeout=min(1.0, remaining)
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
                 update = params.get("update")

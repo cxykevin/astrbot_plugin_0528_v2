@@ -121,25 +121,19 @@ if FAILURES:
 
 # --------------------------------------------------- 1. 前置定义与来源配置
 check(
-    "默认定义两个前置",
-    tuple(name for name, _ in prereq_mod.DEFAULT_PREREQUISITES) == (NAME_I18N, NAME_RUNNER),
+    "默认只定义 libi18nject 一个前置（alkaid0 已走原生 AgentRuntime）",
+    tuple(name for name, _ in prereq_mod.DEFAULT_PREREQUISITES) == (NAME_I18N,),
     str(prereq_mod.DEFAULT_PREREQUISITES),
-)
-check(
-    "libi18nject 排在 librunner 前（被依赖者优先）",
-    [name for name, _ in prereq_mod.DEFAULT_PREREQUISITES].index(NAME_I18N)
-    < [name for name, _ in prereq_mod.DEFAULT_PREREQUISITES].index(NAME_RUNNER),
 )
 defaults = dict(prereq_mod.DEFAULT_PREREQUISITES)
 check(
     "默认来源指向作者的 GitHub 仓库",
-    defaults[NAME_I18N] == "cxykevin/astrbot_plugin_libi18nject"
-    and defaults[NAME_RUNNER] == "cxykevin/astrbot_plugin_librunner",
+    defaults[NAME_I18N] == "cxykevin/astrbot_plugin_libi18nject",
     str(defaults),
 )
 check(
     "每个前置都有对应的配置项键",
-    set(prereq_mod.REPO_CONFIG_KEYS) == {NAME_I18N, NAME_RUNNER},
+    set(prereq_mod.REPO_CONFIG_KEYS) == {NAME_I18N},
     str(prereq_mod.REPO_CONFIG_KEYS),
 )
 
@@ -149,26 +143,22 @@ check(
     tuple((p.name, p.repo) for p in built) == prereq_mod.DEFAULT_PREREQUISITES,
     str([(p.name, p.repo) for p in built]),
 )
-check("build_prerequisites(None) 不炸", len(prereq_mod.build_prerequisites(None)) == 2)
-check("build_prerequisites(非字典) 回退默认", len(prereq_mod.build_prerequisites("oops")) == 2)
+check("build_prerequisites(None) 不炸", len(prereq_mod.build_prerequisites(None)) == 1)
+check("build_prerequisites(非字典) 回退默认", len(prereq_mod.build_prerequisites("oops")) == 1)
 
 overridden = prereq_mod.build_prerequisites(
-    {
-        "prerequisite_librunner_repo": "  https://git.example.com/librunner.git  ",
-        "prerequisite_libi18nject_repo": "/srv/mirror/libi18nject",
-    }
+    {"prerequisite_libi18nject_repo": "  /srv/mirror/libi18nject  "}
 )
 check(
     "配置里的来源覆盖生效并去掉首尾空白",
-    overridden[0].repo == "/srv/mirror/libi18nject"
-    and overridden[1].repo == "https://git.example.com/librunner.git",
+    overridden[0].repo == "/srv/mirror/libi18nject",
     str([(p.name, p.repo) for p in overridden]),
 )
-blank = prereq_mod.build_prerequisites({"prerequisite_librunner_repo": "   "})
+blank = prereq_mod.build_prerequisites({"prerequisite_libi18nject_repo": "   "})
 check(
     "空白的来源配置回退默认值",
-    blank[1].repo == defaults[NAME_RUNNER],
-    blank[1].repo,
+    blank[0].repo == defaults[NAME_I18N],
+    blank[0].repo,
 )
 
 # --------------------------------------------------- 2. 安装检测
@@ -204,7 +194,7 @@ if shutil.which("git") is None:
     print("[SKIP] 本机没有 git，跳过自动安装演练")
 else:
     seed_root = Path(tempfile.mkdtemp(prefix="0528v2-seed-"))
-    seeds = {NAME_I18N: seed_root / "seed-i18n", NAME_RUNNER: seed_root / "seed-runner"}
+    seeds = {NAME_I18N: seed_root / "seed-i18n"}
     for name, path in seeds.items():
         path.mkdir(parents=True, exist_ok=True)
         (path / "metadata.yaml").write_text(f"name: {name}\n", encoding="utf-8")
@@ -256,7 +246,7 @@ else:
     )
     check(
         "检查结果按定义顺序返回",
-        list(report.results) == [NAME_I18N, NAME_RUNNER],
+        list(report.results) == [NAME_I18N],
         str(list(report.results)),
     )
     check("没有 context 时不就地拉起实例", report.instances == [], str(report.instances))
@@ -293,7 +283,7 @@ else:
     )
 
     prereq_mod.reset_attempts()
-    missing = prereq_mod.Prerequisite(NAME_RUNNER, str(seed_root / "still-nope"))
+    missing = prereq_mod.Prerequisite(NAME_I18N, str(seed_root / "still-nope"))
     fresh_store = Path(tempfile.mkdtemp(prefix="0528v2-once-")) / "plugins"
     first_try = asyncio.run(prereq_mod.ensure(missing, store=fresh_store, use_gh=False, timeout=30))
     check(
@@ -333,7 +323,6 @@ bad_root = Path(tempfile.mkdtemp(prefix="0528v2-unreachable-"))
 strict_config = {
     "enforce_prerequisite": True,
     "prerequisite_libi18nject_repo": str(bad_root / "missing-i18n"),
-    "prerequisite_librunner_repo": str(bad_root / "missing-runner"),
 }
 prereq_mod.reset_attempts()
 strict_plugin = Plugin0528V2(context=None, config=strict_config)
@@ -373,8 +362,8 @@ check(
     status_text,
 )
 check(
-    "状态文本列出两个前置",
-    status_text.count(NAME_I18N) >= 1 and status_text.count(NAME_RUNNER) >= 1,
+    "状态文本只列 libi18nject 前置",
+    status_text.count(NAME_I18N) >= 1 and NAME_RUNNER not in status_text,
     status_text,
 )
 check("状态文本反映强制开关状态", "强制前置插件: 关闭" in status_text, status_text)
@@ -427,7 +416,7 @@ check(
     str(prereq_mod.attempts_path()),
 )
 probe_result = prereq_mod.InstallResult(True, "已通过 selftest 安装", "selftest")
-prereq_mod.record_attempt(prereq_mod.Prerequisite(NAME_RUNNER, defaults[NAME_RUNNER]), probe_result, activated="已就地激活")
+prereq_mod.record_attempt(prereq_mod.Prerequisite(NAME_RUNNER, "cxykevin/astrbot_plugin_librunner"), probe_result, activated="已就地激活")
 logged = prereq_mod.read_attempts()
 check(
     "安装结果会落盘并可读回",
@@ -435,7 +424,7 @@ check(
     str(logged),
 )
 repeat_before = prereq_mod.read_attempts().get(NAME_RUNNER, {}).get("attempts", 0)
-prereq_mod.record_attempt(prereq_mod.Prerequisite(NAME_RUNNER, defaults[NAME_RUNNER]), probe_result)
+prereq_mod.record_attempt(prereq_mod.Prerequisite(NAME_RUNNER, "cxykevin/astrbot_plugin_librunner"), probe_result)
 repeat_after = prereq_mod.read_attempts().get(NAME_RUNNER, {}).get("attempts", 0)
 check(
     "重复尝试时累计次数",
@@ -6366,48 +6355,20 @@ async def plugin_wakeup_checks():
 
 asyncio.run(plugin_wakeup_checks())
 
-# --------------------------------------------------- 14. 执行器注册（librunner 在场时）
-try:
-    from data.plugins.astrbot_plugin_librunner.api import (
-        get_runner,
-        has_runner,
-        registered_types,
+# --------------------------------------------------- 14. AgentRuntime 注册（4.30+）
+async def registration_checks():
+    """注册 / 注销 AgentRuntime，并顺带确认连接池受插件生命周期管理。"""
+    reg_plugin = Plugin0528V2(context=None, config={"enforce_prerequisite": False})
+    check("连接池懒创建 + 回收任务启动", reg_plugin._ensure_pool().reaper_running)
+    check(
+        "没有 context.agent.register_runtime 时安全跳过（AstrBot < 4.30）",
+        reg_plugin._register_runtime() is False,
     )
-except Exception as exc:  # noqa: BLE001 - 前置不在场就跳过
-    print(f"[SKIP] 本机没有可导入的 librunner，跳过执行器注册检查（{exc}）")
-else:
+    check("未注册标记保持 False", reg_plugin._runner_registered is False)
+    await reg_plugin._shutdown_pool()
+    check("停用后连接池已释放", reg_plugin._pool is None)
 
-    async def registration_checks():
-        """注册 / 注销执行器，并顺带确认连接池受插件生命周期管理。"""
-        reg_plugin = Plugin0528V2(context=None, config={"enforce_prerequisite": False})
-        check("连接池懒创建 + 回收任务启动", reg_plugin._ensure_pool().reaper_running)
-        check(
-            "执行器注册成功",
-            reg_plugin._register_runner() and has_runner(runner_mod.RUNNER_TYPE),
-        )
-        check(
-            "librunner 的已注册列表里能看到它",
-            runner_mod.RUNNER_TYPE in registered_types(),
-            str(registered_types()),
-        )
-
-        info = get_runner(runner_mod.RUNNER_TYPE)
-        check(
-            "注册信息带上展示名、描述与面板字段",
-            info is not None
-            and info.label == runner_mod.RUNNER_LABEL
-            and info.owner == PLUGIN_NAME
-            and set(info.config_default) == set(runner_mod.RUNNER_CONFIG_DEFAULT),
-            str(info),
-        )
-
-        reg_plugin._unregister_runner()
-        check("注销后 librunner 里不再有该执行器", not has_runner(runner_mod.RUNNER_TYPE))
-        check("已注销标记复位", reg_plugin._runner_registered is False)
-        await reg_plugin._shutdown_pool()
-        check("停用后连接池已释放", reg_plugin._pool is None)
-
-    asyncio.run(registration_checks())
+asyncio.run(registration_checks())
 
 # --------------------------------------------------- 15. 仓库文件约束
 schema = json.loads((PLUGIN_DIR / "_conf_schema.json").read_text(encoding="utf-8"))
@@ -6431,13 +6392,13 @@ check(
     set(schema)
     == {
         "enforce_prerequisite",
-        "prerequisite_librunner_repo",
         "prerequisite_libi18nject_repo",
         "acp_url",
         "workspace_template",
         "idle_timeout_sec",
         "turn_timeout_sec",
         "echo_events",
+        "native_render",
         "proactive_segment",
         "show_thought",
         "at_parse_enable",
@@ -6476,6 +6437,7 @@ check(
         "idle_timeout_sec",
         "turn_timeout_sec",
         "echo_events",
+        "native_render",
         "proactive_segment",
         "show_thought",
         "at_parse_enable",
@@ -6501,8 +6463,7 @@ check(
 )
 check(
     "schema 里的默认来源与常量一致",
-    schema["prerequisite_librunner_repo"]["default"] == defaults[NAME_RUNNER]
-    and schema["prerequisite_libi18nject_repo"]["default"] == defaults[NAME_I18N],
+    schema["prerequisite_libi18nject_repo"]["default"] == defaults[NAME_I18N],
 )
 metadata = (PLUGIN_DIR / "metadata.yaml").read_text(encoding="utf-8")
 check("metadata 的 name 与插件名一致", f"name: {PLUGIN_NAME}" in metadata, metadata)
@@ -7020,7 +6981,6 @@ class _FakeWebContext:
 def _panel_config(**overrides):
     data = {
         "enforce_prerequisite": True,
-        "prerequisite_librunner_repo": "cxykevin/astrbot_plugin_librunner",
         "prerequisite_libi18nject_repo": "cxykevin/astrbot_plugin_libi18nject",
         "acp_url": "ws://127.0.0.1:7433/acp?key=supersecret",
         "workspace_template": "/root/alkaid0/{groupid}",

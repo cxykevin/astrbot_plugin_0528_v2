@@ -2,20 +2,16 @@
   "metadata": {
     "display_name": "0528 v2 · Alkaid0 中继",
     "short_desc": "把 AstrBot 群聊接到 Alkaid0 Coding Agent。",
-    "desc": "把 AstrBot 的消息交给 Alkaid0 Coding Agent：注册 alkaid0 执行器，按群维护 ACP v2（WebSocket）连接与会话，空闲自动回收；启动时自动检查两个前置插件（astrbot_plugin_librunner / astrbot_plugin_libi18nject），缺失就自动下载并就地启用。"
+    "desc": "把 AstrBot 的消息交给 Alkaid0 Coding Agent：用 AstrBot 4.30 原生 AgentRuntime 注册 alkaid0，按群维护 ACP v2（WebSocket）连接与会话，空闲自动回收；启动时自动检查前置插件（astrbot_plugin_libi18nject），缺失就自动下载并就地启用。"
   },
   "config": {
     "enforce_prerequisite": {
       "description": "强制前置插件（缺失则停用本插件）",
-      "hint": "本插件依赖 astrbot_plugin_librunner（执行器注入接口）与 astrbot_plugin_libi18nject（WebUI 文案注入）。开启时：启动先检查这两个前置，缺失就自动 gh/git clone 装上并就地启用（不会重启 AstrBot 主进程）；装不上就停用本插件，并把原因显示在插件页的「加载失败插件」里。关闭后即便缺前置也照常启用（功能可能不完整）。"
-    },
-    "prerequisite_librunner_repo": {
-      "description": "前置插件来源：librunner",
-      "hint": "自动安装 astrbot_plugin_librunner 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。只有缺少该前置且「强制前置插件」开启时才会用到。"
+      "hint": "本插件依赖 astrbot_plugin_libi18nject（WebUI 文案注入）。AstrBot 4.30 起 alkaid0 执行器走内核原生 AgentRuntime，不再需要 librunner。开启时：启动先检查前置，缺失就自动 gh/git clone 装上并就地启用（不会重启 AstrBot 主进程）；装不上就停用本插件，并把原因显示在插件页的「加载失败插件」里。关闭后即便缺前置也照常启用（功能可能不完整）。"
     },
     "prerequisite_libi18nject_repo": {
       "description": "前置插件来源：libi18nject",
-      "hint": "自动安装 astrbot_plugin_libi18nject 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。它是 librunner 的前置，会先于 librunner 安装。"
+      "hint": "自动安装 astrbot_plugin_libi18nject 时使用的 GitHub owner/repo，也可以写完整 git 地址（内网/镜像）。只有缺少该前置且「强制前置插件」开启时才会用到。"
     },
     "acp_url": {
       "description": "Alkaid0 ACP 地址（WebSocket）",
@@ -36,6 +32,10 @@
     "echo_events": {
       "description": "回显过程消息（工具调用 / 子 Agent / 后台任务）",
       "hint": "把 alkaid0 的过程消息一起发到聊天里：🔧 工具调用（含状态与后台任务号）、🤖 子 Agent 切换、✅ 后台任务结束。同一状态只发一次，工具流式预览不发。关闭后只发最终答复（工具审批提示不受这个开关影响）。以执行器面板为准。"
+    },
+    "native_render": {
+      "description": "回复交给 AstrBot 内核渲染（流式）",
+      "hint": "开启时（默认）正文与工具状态交给 AstrBot 4.30 的 present_turn 统一发送，支持流式输出；表情包 / CQ / at 解析在这种模式下不生效。关闭后由本插件自己发送回复，保留表情包 / CQ / at，但不再走内核流式渲染。以执行器面板为准。"
     },
     "proactive_segment": {
       "description": "主动推送按段流式发送",
@@ -77,10 +77,10 @@
       "description": "允许外部钩子临时授权",
       "hint": "开启后，/wakeup 等外部入口可在请求里带 auto_approve（true 或工具名列表），只对这次外部回合放行；仍受总开关限制。以执行器面板为准。"
     },
-  "plugin_wakeup": {
-    "description": "允许主动唤醒 bot 的其它插件",
-    "hint": "键是调用方插件名，值是系统提示词：可以只写一句话，也可以写对象（system_prompt / enabled / reply_to_chat）；{prompt} 会替换成调用方传入的正文。没配置的插件不能唤醒。"
-  },
+    "plugin_wakeup": {
+      "description": "允许主动唤醒 bot 的其它插件",
+      "hint": "键是调用方插件名，值是系统提示词：可以只写一句话，也可以写对象（system_prompt / enabled / reply_to_chat）；{prompt} 会替换成调用方传入的正文。没配置的插件不能唤醒。"
+    },
     "wakeup_enable": {
       "description": "启用 HTTP 唤醒钩子（cronjob）",
       "hint": "唤醒接口直接复用 AstrBot 自己的 Web 端口（/api/v1/plugins/extensions/astrbot_plugin_0528_v2/wakeup），不再另开端口。开启后，alkaid0 的 cron 唤醒钩子传入会话 ID，就把所有绑定这个会话的群续接上（session/resume），等它们真的收到这一轮的消息再返回。一键安装会自动打开这个开关。"

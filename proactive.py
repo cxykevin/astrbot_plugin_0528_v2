@@ -426,7 +426,7 @@ class ProactiveRelay:
                 update = await asyncio.wait_for(
                     turn.queue.get(), timeout=min(1.0, remaining)
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
             kind = str(update.get("sessionUpdate") or "")
