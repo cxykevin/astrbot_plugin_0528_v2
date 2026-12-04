@@ -107,7 +107,7 @@ except ImportError:  # AstrBot < 4.30：模块仍可导入，注册时由 main �
     AgentInput = T.Any  # type: ignore[misc,assignment]
 
 from . import agent_runner as runner_mod
-from . import at_parse, cq_parse
+from . import at_parse, cq_parse, meme_bridge
 from .acp import ACPConnectionError, ACPError, GroupSession, SessionPool
 from .acp import approval as approval_mod
 from .acp import protocol as acp
@@ -382,6 +382,9 @@ class Alkaid0Session(AgentSession):
     ) -> TurnResult:
         """消费 ACP 通知并翻译成内核事件，由 ``present_turn`` 统一发送。"""
         settings = self._settings
+        #: 表情包：正文流式发文本时把 ``&&分类键&&`` 挡掉，收尾时交给表情包管理器
+        #: 取图并主动发一次（native 渲染下内核不会替我们发图）。
+        meme = meme_bridge.bridge_for(self._runtime._context, event)
         #: CQ / at 解析：native 路径也能走组件 —— 正文照常流式发文本，
         #: CQ 码 / @ 在流里被过滤器压住，收尾时把组件放进 ``MessageCompleted``，
         #: 由内核 ``chain_from_content`` 还原成 At / Face / Poke 等再发送。
@@ -429,6 +432,16 @@ class Alkaid0Session(AgentSession):
         def _emit_visible(raw: str, message_id: str) -> None:
             if not raw:
                 return
+            # 表情包标记先挡掉：群里只看到正文，``&&分类键&&`` 留给收尾取图。
+            if meme is not None:
+                original = raw
+                raw = meme.filter_delta(raw)
+                if raw != original:
+                    logger.debug(
+                        "%s: 表情包标记已挡：%r -> %r", LOG_PREFIX, original, raw
+                    )
+                if not raw:
+                    return
             cq_parts = (
                 cq_filter.feed(raw)
                 if cq_filter is not None
@@ -636,29 +649,85 @@ class Alkaid0Session(AgentSession):
                 error=RuntimeErrorInfo(code="cancelled", message="本轮已终止"),
             )
 
+        # 表情包清理器可能压着半截文本（正好停在 ``&&`` 中间），收尾时吐出来。
+        tail = meme.flush() if meme is not None else ""
+        if tail:
+            tail_parts = (
+                cq_filter.feed(tail) if cq_filter is not None else [("text", tail)]
+            )
+            if at_filter is not None:
+                expanded: list = []
+                for kind, value in tail_parts:
+                    if kind == "text":
+                        expanded.extend(at_filter.feed(value))
+                    else:
+                        expanded.append((kind, value))
+                tail_parts = expanded
+            _emit_parts(tail_parts, last_text_id)
+
         if cq_filter is not None:
             _emit_parts(cq_filter.finish(), last_text_id)
         if at_filter is not None:
             _emit_parts(at_filter.finish(), last_text_id)
         if cq_filter is not None or at_filter is not None:
-            content: list[T.Any] = []
+            content_parts: list[T.Any] = []
             if visible_parts:
-                content.append(PlainOutput(text="".join(visible_parts)))
-            content.extend(pending_components)
+                content_parts.append(PlainOutput(text="".join(visible_parts)))
+            content_parts.extend(pending_components)
             try:
                 turn.emit(
                     MessageCompleted(
                         message_id=last_text_id,
-                        content=tuple(content),
+                        content=tuple(content_parts),
                     )
                 )
             except Exception:  # noqa: BLE001 - 终端事件后不再补发
                 pass
 
-        body = transcript.text()
+        raw_body = transcript.text()
+        body = "".join(visible_parts)
+        logger.info(
+            "%s: 群 %s native 收尾：原文 %d 字，可见正文 %d 字，表情包联动=%s",
+            LOG_PREFIX,
+            session.key,
+            len(raw_body),
+            len(body),
+            "关" if meme is None else "开",
+        )
+        prepared: dict | None = None
+        if meme is not None and raw_body:
+            _, tags = meme.parse(raw_body)
+            logger.info(
+                "%s: 群 %s 表情包解析结果：tags=%s，标记后正文 %d 字",
+                LOG_PREFIX,
+                session.key,
+                tags,
+                len(raw_body) - len(body),
+            )
+            if tags:
+                prepared = await meme.build(tags)
+                logger.info(
+                    "%s: 群 %s 表情包取图结果：%s",
+                    LOG_PREFIX,
+                    session.key,
+                    "无图"
+                    if prepared is None
+                    else f"{len(prepared.get('images') or [])} 张 {prepared.get('tags')}",
+                )
+        if prepared is not None:
+            # native 渲染下内核不会替我们发图：取好图后主动发一次。
+            await meme.send_images(prepared)
+
+        result_content: tuple = ()
+        if body:
+            result_content = (PlainOutput(text=body),)
+        elif raw_body:
+            # 纯表情回复（标记已去掉，可见正文为空）：有组件、没内容，
+            # 内核会跳过空正文而不补兜底错误。
+            result_content = (PlainOutput(text=""),)
         return TurnResult(
             status=TurnStatus.COMPLETED,
-            content=(PlainOutput(text=body),) if body else (),
+            content=result_content,
             reason="completed",
         )
 

@@ -148,16 +148,22 @@ def find_plugin(context: T.Any) -> T.Any | None:
     """
     getter = getattr(context, "get_registered_star", None)
     if not callable(getter):
+        logger.info("%s: 表情包联动跳过：Context 没有 get_registered_star", LOG_PREFIX)
         return None
     try:
         meta = getter(MEME_PLUGIN_NAME)
     except Exception as exc:  # noqa: BLE001 - 查注册表失败不该挡住消息
-        logger.debug("%s: 查插件 %s 失败：%s", LOG_PREFIX, MEME_PLUGIN_NAME, exc)
+        logger.warning("%s: 查插件 %s 失败：%s", LOG_PREFIX, MEME_PLUGIN_NAME, exc)
         return None
-    if meta is None or not bool(getattr(meta, "activated", True)):
+    if meta is None:
+        logger.info("%s: 表情包联动跳过：没有注册 meme_manager", LOG_PREFIX)
+        return None
+    if not bool(getattr(meta, "activated", True)):
+        logger.info("%s: 表情包联动跳过：meme_manager 未启用", LOG_PREFIX)
         return None
     plugin = getattr(meta, "star_cls", None)
     if plugin is None:
+        logger.info("%s: 表情包联动跳过：meme_manager 还没实例化", LOG_PREFIX)
         return None
     for name in _REQUIRED_METHODS:
         if not callable(getattr(plugin, name, None)):
@@ -233,6 +239,9 @@ class MemeBridge:
             if not choices:
                 logger.info("%s: 表情包分类「%s」里没有图片", LOG_PREFIX, tag)
                 continue
+            logger.info(
+                "%s: 表情包分类「%s」候选 %d 张", LOG_PREFIX, tag, len(choices)
+            )
             path = str(random.choice(choices))
             try:
                 final_path = await asyncio.to_thread(convert, path)
@@ -259,9 +268,17 @@ class MemeBridge:
     async def send_images(self, prepared: dict) -> None:
         """自己把图片发出去（正文已经发出去了，或这一轮本来就没有正文）。"""
         images = list(prepared.get("images") or [])
+        logger.info(
+            "%s: 开始主动发送表情包 %d 张（分类 %s）",
+            LOG_PREFIX,
+            len(images),
+            prepared.get("tags") or [],
+        )
         try:
-            for image in images:
+            for index, image in enumerate(images, 1):
+                logger.info("%s: 正在发送第 %d/%d 张表情包", LOG_PREFIX, index, len(images))
                 await self._send_one(image)
+            logger.info("%s: 表情包已全部发送", LOG_PREFIX)
         finally:
             self._cleanup(prepared.get("temp_files") or [])
 
@@ -320,8 +337,11 @@ class MemeBridge:
 def bridge_for(context: T.Any, event: T.Any) -> MemeBridge | None:
     """取一轮回复的交棒器；表情包管理器不在场 / 没有事件时返回 ``None``。"""
     if event is None:
+        logger.info("%s: 表情包联动跳过：本轮没有 event", LOG_PREFIX)
         return None
     plugin = find_plugin(context)
     if plugin is None:
+        logger.info("%s: 表情包联动跳过：没有可用的 meme_manager", LOG_PREFIX)
         return None
+    logger.info("%s: 表情包联动已启用（meme_manager 实例已拿到）", LOG_PREFIX)
     return MemeBridge(plugin, event)

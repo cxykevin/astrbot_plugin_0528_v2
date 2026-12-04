@@ -259,7 +259,7 @@ astrbot_plugin_0528_v2/
 | `idle_timeout_sec` | int | `1800` | 群空闲这么久就回收连接；`0` 表示不自动回收 |
 | `turn_timeout_sec` | int | `900` | 提交 prompt 后最多等多久（等到本轮 `idle`） |
 | `echo_events` | bool | `true` | 是否把过程消息（工具调用 / 子 Agent / 后台任务结束）回显到聊天里；关闭后只发最终答复（工具审批提示始终发） |
-| `native_render` | bool | `true` | 回复交给 AstrBot 4.30 的 `present_turn` 渲染（流式）；关闭后由本插件自己发送，保留表情包 / CQ / at |
+| `native_render` | bool | `true` | 回复交给 AstrBot 4.30 的 `present_turn` 渲染（流式）；表情包 / CQ / at 也照常生效（表情包在正文后主动发图，纯表情回复也可以）；关闭后由本插件自己发送 |
 | `proactive_segment` | bool | `true` | 主动推送（cron / 其它客户端 / 唤醒钩子）是否边收边切段发；关闭后整轮攒成一条再发。QQ 官方机器人（`qq_official` / `qq_official_webhook`）不看这个开关，始终整轮一条（主动消息有配额） |
 | `show_thought` | bool | `false` | 是否把思考过程作为 reasoning 消息一起发出 |
 | `at_parse_enable` | bool | `false` | 是否把回复里的 `@昵称(QQ号)` / `@QQ号` / `@(QQ号)` 解析成真正的 at（只取号码，昵称不参与）。只在群聊、且上游是 OneBot（`aiocqhttp`）时生效；私聊与其它平台保持原文 |

@@ -35,7 +35,7 @@
     },
     "native_render": {
       "description": "Render replies through AstrBot Core (streaming)",
-      "hint": "When enabled (default), text and tool status are sent by AstrBot 4.30's present_turn with streaming; meme / CQ / at parsing is disabled in this mode. Disable to let this plugin send replies itself and keep meme / CQ / at, at the cost of Core streaming. The runner panel value takes precedence."
+      "hint": "When enabled (default), text and tool status are sent by AstrBot 4.30's present_turn with streaming; meme / CQ / at parsing still works in this mode (CQ/at components are appended, and memes are sent after the streamed text, including pure-meme replies). Disable to let this plugin send replies itself and keep meme / CQ / at, at the cost of Core streaming. The runner panel value takes precedence."
     },
     "proactive_segment": {
       "description": "Stream proactive pushes in segments",

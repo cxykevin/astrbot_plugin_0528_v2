@@ -45,7 +45,7 @@
         "description": "回复交给 AstrBot 内核渲染（流式）",
         "type": "bool",
         "default": true,
-        "hint": "开启时（默认）正文与工具状态交给 AstrBot 4.30 的 present_turn 统一发送，支持流式输出；表情包 / CQ / at 解析在这种模式下不生效。关闭后由本插件自己发送回复，保留表情包 / CQ / at，但不再走内核流式渲染。以执行器面板为准。"
+        "hint": "开启时（默认）正文与工具状态交给 AstrBot 4.30 的 present_turn 统一发送，支持流式输出；表情包 / CQ / at 解析也照常生效（CQ/at 以组件补发，表情包在正文流式发完后主动发图，纯表情回复也可以）。关闭后由本插件自己发送回复，保留表情包 / CQ / at，但不再走内核流式渲染。以执行器面板为准。"
     },
     "proactive_segment": {
         "description": "主动推送按段流式发送",
