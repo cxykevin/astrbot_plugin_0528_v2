@@ -8133,6 +8133,14 @@ async def cq_parse_checks():
         repr(qq_at),
     )
     check(
+        "CQ 解析：QQ 官方机器人丢掉数字 QQ 号 at（发出去会 40034109）",
+        cq_parse_mod.parts_of(
+            "你好[CQ:at,qq=123456]",
+            dialect=cq_parse_mod.DIALECT_QQ_OFFICIAL,
+        )
+        == [("text", "你好")],
+    )
+    check(
         "CQ 解析：QQ 官方机器人删掉 face / poke / 全体 at",
         cq_parse_mod.parts_of(
             "[CQ:face,id=14][CQ:poke,id=1][CQ:at,qq=all]",
@@ -8250,11 +8258,9 @@ async def cq_parse_checks():
         FakeEvent(group_id="614", session_id="614", platform="qq_official")
     )
     check(
-        "Runner：QQ 官方机器人把 CQ at 变成组件（openid）",
+        "Runner：QQ 官方机器人丢掉数字 QQ 号 at（openid 才发组件）",
         _chain_text(qq_official_chain) == "你好！"
-        and [type(c).__name__ for c in qq_official_chain.chain]
-        == ["Plain", "At", "Plain"]
-        and str(getattr(qq_official_chain.chain[1], "qq", "")) == "123",
+        and all(type(c).__name__ == "Plain" for c in qq_official_chain.chain),
         f"{_chain_text(qq_official_chain)} / "
         f"{[type(c).__name__ for c in qq_official_chain.chain]}",
     )

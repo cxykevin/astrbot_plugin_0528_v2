@@ -116,8 +116,10 @@ def _component(
             # QQ 官方机器人发不了全体 at（发送时会被跳过），当作不支持的码删掉。
             return None if dialect == DIALECT_QQ_OFFICIAL else AtAll()
         if dialect == DIALECT_QQ_OFFICIAL:
-            # 官方机器人 at 的是 openid（不是数字 QQ 号），原样交给 At。
-            return At(qq=qq)
+            # 官方机器人 at 的是 openid（不是数字 QQ 号）。模型经常把普通 QQ 号
+            # 写进 CQ，发出去 QQ 会报 40034109（qqbot-at-user参数解析失败），
+            # 整条回复都发不出去；数字写法直接丢掉，别让它拖垮正文。
+            return None if qq.isdigit() else At(qq=qq)
         return At(qq=qq) if qq.isdigit() else None
     if dialect == DIALECT_QQ_OFFICIAL:
         # 其余组件 QQ 官方机器人都发不了，构造出来也只是被忽略 —— 直接删掉。
