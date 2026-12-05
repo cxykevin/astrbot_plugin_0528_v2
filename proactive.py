@@ -28,6 +28,7 @@ from typing import Any
 from astrbot.api import logger
 
 from . import agent_runner as runner_mod
+from . import meme_bridge
 from .acp import approval as approval_mod
 from .acp import protocol as acp
 from .acp.pool import GroupSession, SessionPool
@@ -78,13 +79,19 @@ class StreamBuffer:
         *,
         interval: float = 0.35,
         segment: bool = True,
+        meme: Any = None,
+        send_image: Callable[[Any], Awaitable[Any]] | None = None,
     ) -> None:
         self._send_text = send_text
         self._key = key
         self._interval = max(0.0, float(interval))
         self._segment = bool(segment)
+        self._meme = meme
+        self._send_image = send_image
         self._pending = ""
         self._by_message: dict[str, str] = {}
+        #: 没过滤的完整正文（按 messageId 合并），收尾时交给表情包解析。
+        self._raw_by_message: dict[str, str] = {}
         self._last_sent = 0.0
         self.sent_chars = 0
         self.messages = 0
@@ -93,6 +100,18 @@ class StreamBuffer:
         """喂入一段正文；``replace=True`` 表示这是整条消息的全文。"""
         if not text:
             return
+        if self._meme is not None:
+            # 记下未过滤的完整正文，收尾按分类键取图；发出去的正文把 ``&&tag&&`` 挡掉。
+            if replace:
+                self._raw_by_message[message_id] = text
+                text, _ = self._meme.parse(text)
+            else:
+                self._raw_by_message[message_id] = (
+                    self._raw_by_message.get(message_id, "") + text
+                )
+                text = self._meme.filter_delta(text)
+            if not text:
+                return
         previous = self._by_message.get(message_id, "")
         if replace:
             if text == previous:
@@ -113,12 +132,37 @@ class StreamBuffer:
 
     async def flush(self) -> None:
         """把缓冲区里剩下的内容发出去（不分段时就是整轮这一条）。"""
+        if self._meme is not None:
+            # 清理器可能压着半截 ``&&``，收尾时把尾巴补进待发正文。
+            tail = self._meme.flush()
+            if tail:
+                self._pending += tail
         if not self._pending.strip():
             self._pending = ""
             return
         text, self._pending = self._pending, ""
         for chunk in self._chunks(text):
             await self._emit(chunk)
+
+    def raw_text(self) -> str:
+        """这一轮收到的完整原始正文（标记还在），交给表情包解析。"""
+        return "".join(self._raw_by_message.values())
+
+    async def send_memes(self) -> None:
+        """按完整正文里的分类键取图并主动发出去。"""
+        if self._meme is None:
+            return
+        raw = self.raw_text()
+        if not raw:
+            return
+        _, tags = self._meme.parse(raw)
+        if not tags:
+            return
+        logger.info("%s: 主动回合解析到表情包分类：%s", LOG_PREFIX, tags)
+        prepared = await self._meme.build(tags)
+        if prepared is None:
+            return
+        await self._meme.send_images(prepared, send_image=self._send_image)
 
     async def send_now(self, text: str) -> None:
         """先冲掉正文，再立即发一条过程消息 / 警告。
@@ -244,11 +288,15 @@ class ProactiveRelay:
         send_text: Callable[[str, str], Awaitable[bool]] | None = None,
         queue: TurnQueue | None = None,
         platform_name: Callable[[str], str] | None = None,
+        context: Any = None,
+        send_image: Callable[[str, Any], Awaitable[Any]] | None = None,
     ) -> None:
         self._settings_provider = settings_provider
         self._send_text = send_text
         self._queue = queue
         self._platform_name = platform_name
+        self._context = context
+        self._send_image_fn = send_image
         self._pool: SessionPool | None = None
         self._active: dict[str, _ActiveTurn] = {}
 
@@ -401,7 +449,14 @@ class ProactiveRelay:
             settings = runner_mod.RunnerSettings.from_config(None, None)
 
         segment = should_segment(settings.proactive_segment, self._platform_name_of(key))
-        stream = StreamBuffer(self._send, key, segment=segment)
+        meme = meme_bridge.bridge_for(self._context)
+        stream = StreamBuffer(
+            self._send,
+            key,
+            segment=segment,
+            meme=meme,
+            send_image=lambda image: self._send_image(key, image),
+        )
         echo = runner_mod.ProgressEcho(enabled=settings.echo_events)
         timeout = max(5.0, float(settings.turn_timeout_sec))
         deadline = time.monotonic() + timeout
@@ -471,6 +526,7 @@ class ProactiveRelay:
         if disconnected:
             await stream.send_now("⚠️ 连接已断开，以上是已收到的内容。")
         await stream.flush()
+        await stream.send_memes()
         if stream.messages:
             logger.info(
                 "%s: 已主动推送群 %s 的回合（%d %s / %d 字，stopReason=%s）",
@@ -498,6 +554,20 @@ class ProactiveRelay:
         except Exception as exc:  # noqa: BLE001 - 发送失败不该拖垮监听
             logger.warning(
                 "%s: 主动推送到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
+            )
+            return False
+
+
+    async def _send_image(self, unified_msg_origin: str, image: Any) -> bool:
+        """把一张表情包主动发到聊天（失败只记日志）。"""
+        if self._send_image_fn is None:
+            logger.info("%s: 没有配置主动发图回调，跳过表情包", LOG_PREFIX)
+            return False
+        try:
+            return bool(await self._send_image_fn(unified_msg_origin, image))
+        except Exception as exc:  # noqa: BLE001 - 发图失败不该拖垮监听
+            logger.warning(
+                "%s: 主动发送表情包到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
             )
             return False
 

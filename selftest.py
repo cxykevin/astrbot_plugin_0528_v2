@@ -7860,9 +7860,10 @@ async def meme_bridge_checks():
         FakeStarRegistry(_meme_meta(FakeMemePlugin(categories=()))), event
     )
     check("取图：分类下没有图片就不发", await empty.build(["happy"]) is None)
+    proactive_bridge = meme_bridge_mod.bridge_for(registry, None)
     check(
-        "表情包联动：没有事件时不建桥",
-        meme_bridge_mod.bridge_for(registry, None) is None,
+        "表情包联动：主动回合无事件也能建桥（发送靠回调）",
+        proactive_bridge is not None and proactive_bridge.event is None,
     )
 
     # 5. Runner 端到端（流式：标记不外泄、正文原样、图片自己发）

@@ -3,7 +3,7 @@
 > AstrBot ↔ **Alkaid0 Coding Agent** 中继插件：把 AstrBot 的「Agent 执行器」接到 alkaid0 上，
 > 走 **ACP（Agent Client Protocol）v2 over WebSocket**。
 
-当前版本（v0.7.0）做了这些事（需要 AstrBot ≥ 4.30）：
+当前版本（v0.7.1）做了这些事（需要 AstrBot ≥ 4.30）：
 
 1. **注册原生 AgentRuntime**：启动时用 `context.agent.register_runtime()` 注册名为
    `alkaid0` 的运行时 —— 在 WebUI「AI → Agent 执行方式」里选中它，群消息就交给
@@ -95,6 +95,8 @@
     所以群里不会先看到 `&&happy&&`；同一个分类写多次只发一张。非流式时图片跟在正文后面
     单独发（挂给它自己的 `after_message_sent`），真流式时正文已经边收边发过了，由插件直接补发。
     没装 / 停用它时这条路径完全不生效，标记会像以前一样原样留在回复里。
+    cron / 其它客户端发起的主动回合也走同一套解析：正文边收边挡标记，收尾按分类键
+    取图，再用 `context.send_message` 主动把图片发到群里（不依赖 `AstrMessageEvent`）。
 20. **回复里的 at（可选）**：打开 `at_parse_enable` 后，回复里的 `@昵称(QQ号)` /
     `@QQ号` / `@(QQ号)` 会变成真正的 at（只取号码，昵称不参与）。只在**群聊**、且上游是
     OneBot（`aiocqhttp`）时生效；私聊与其它平台保持原文。发送时用 AstrBot 的 `At` 组件，
@@ -493,15 +495,15 @@ uv run ruff check data/plugins/astrbot_plugin_0528_v2/
   插件一律拒绝；系统提示词只做拼接 / `{prompt}` 替换，**不会**改 alkaid0 的全局 system prompt；
   回复默认发到群里（`send=False` 只返回给调用方）。唤醒期间占着该群的闸门，对调用方是
   **阻塞等待**（最长 `turn_timeout_sec`）；期间群里其他人的消息排队，不会被这一轮吞掉；
-- **表情包联动只覆盖「本地回合」的回复**：装了并启用 `meme_manager` 时，回复里的
+- **表情包联动覆盖本地回合与主动回合**：装了并启用 `meme_manager` 时，回复里的
   `&&分类键&&` 由**本插件自己解析**（只减掉标记，别的字符 / 括号 / 代码块一个都不动），
   分类键**直接当目录名**走它的底层接口（`_get_category_meme_files` → `_convert_to_gif` →
   `_send_meme_image`）：它的**分类配置**（`category_mapping`）和**选择模式**（语义检索、
   概率、每轮张数）都不参与，所以分类键必须与它表情包目录下的文件夹名一致，写错就静默不发图；
   同一个分类写多次只发一张。流式正文里标记在增量到达时就挡掉，所以群里不会先看到
-  `&&happy&&`。没装 / 停用它时整条路径不生效，标记原样留在回复里。**cron / 其它客户端
-  发起的主动回合还没接**（`proactive.py` 与唤醒钩子 relay 走的是另一条发送路径），
-  那两条路上的标记会原样发到群里；
+  `&&happy&&`。没装 / 停用它时整条路径不生效，标记原样留在回复里。`native_render` 下的
+  本地回合走 `present_turn`；cron / 其它客户端发起的主动回合（`proactive.py` 与唤醒钩子
+  relay）也走同一套解析，取图后在回调里用 `context.send_message` 主动发图；
 - **CQ 码解析只覆盖「本地回合」的回复**：只做 at / face / poke / dice / rps / shake；
   其它 CQ 码（包括 image、json、xml、合并转发、mface）在开关打开时**直接删掉、不显示**
   （用户发来的图片走第 22 条单独发给 alkaid0，这里说的是回复里的 CQ image 码）。

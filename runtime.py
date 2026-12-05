@@ -106,8 +106,10 @@ except ImportError:  # AstrBot < 4.30：模块仍可导入，注册时由 main �
 
     AgentInput = T.Any  # type: ignore[misc,assignment]
 
+from astrbot.api.message_components import Image, Plain
+
 from . import agent_runner as runner_mod
-from . import at_parse, cq_parse, meme_bridge
+from . import at_parse, cq_parse, meme_bridge, quote_message
 from .acp import ACPConnectionError, ACPError, GroupSession, SessionPool
 from .acp import approval as approval_mod
 from .acp import protocol as acp
@@ -277,8 +279,10 @@ class Alkaid0Session(AgentSession):
         event = turn.input.event
         text = ""
         images: list[str] = []
+        saw_components = False
         content = getattr(turn.input, "content", None)
         if content:
+            saw_components = True
             for part in content:
                 kind = getattr(part, "type", "")
                 if kind == "plain":
@@ -287,9 +291,47 @@ class Alkaid0Session(AgentSession):
                     source = getattr(part, "source", "")
                     if source:
                         images.append(str(source))
-        if not text:
+        else:
+            # AstrBot 4.30 的 AgentInput 通常不带 content（None = 用消息事件），
+            # 文本与图片都要自己从消息链里取。直接读 message_str 会丢图片，
+            # 有些平台还会在 message_str 里留下 ``[图片]`` 占位符。
+            message_obj = getattr(event, "message_obj", None)
+            components = getattr(message_obj, "message", None) or []
+            if components:
+                saw_components = True
+            for component in components:
+                if isinstance(component, Image):
+                    ref = component.path or component.url or component.file
+                    if ref:
+                        images.append(str(ref))
+                elif isinstance(component, Plain):
+                    text += str(component.text or "")
+        if not text and not saw_components:
             text = str(getattr(event, "message_str", "") or "")
         text = strip_leading_slash(text)
+
+        # 引用链：被引用消息的正文与图片也要带给 alkaid0（与旧发送路径同款处理）。
+        key = runner_mod.object_key(event)
+        try:
+            quote_text, quote_images = quote_message.quote_context(
+                event,
+                was_sent=lambda mid: self._runner._pool.was_message_sent(key, mid),
+            )
+        except Exception as exc:  # noqa: BLE001 - 引用解析失败不该挡住正常消息
+            logger.warning("%s: 群 %s 解析引用消息失败：%s", LOG_PREFIX, key, exc)
+            quote_text, quote_images = "", ()
+        if quote_text:
+            text = f"{quote_text}\n\n{text}" if text else quote_text
+            logger.info(
+                "%s: 群 %s 带上了引用消息（%d 字、%d 张图）",
+                LOG_PREFIX,
+                key,
+                len(quote_text),
+                len(quote_images),
+            )
+        if quote_images:
+            images = images + list(quote_images)
+
         return _PendingInput(
             label=runner_mod.speaker_name(event),
             text=text,

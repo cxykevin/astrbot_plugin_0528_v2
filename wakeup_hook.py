@@ -41,6 +41,7 @@ from astrbot.api import logger
 from astrbot.api.web import json_response, request
 
 from . import agent_runner as runner_mod
+from . import meme_bridge
 from .acp import approval as approval_mod
 from .acp import protocol as acp
 from .acp.pool import DELIVERY_UPDATE_KINDS, GroupSession, SessionPool
@@ -337,6 +338,8 @@ class WakeupHookService:
         send_text: Callable[[str, str], Awaitable[bool]] | None = None,
         platform_name: Callable[[str], str] | None = None,
         dashboard_base_provider: Callable[[], str] | None = None,
+        context: Any = None,
+        send_image: Callable[[str, Any], Awaitable[Any]] | None = None,
     ) -> None:
         self.plugin_name = plugin_name
         self._config_provider = config_provider
@@ -346,6 +349,8 @@ class WakeupHookService:
         self._send_text = send_text
         self._platform_name = platform_name
         self._dashboard_base_provider = dashboard_base_provider
+        self._context = context
+        self._send_image_fn = send_image
         self._relay_tasks: set[asyncio.Task] = set()
         self._wake_locks: dict[str, asyncio.Lock] = {}
         #: 最近一次同步 / 调用失败的原因（状态命令展示）。
@@ -859,7 +864,14 @@ class WakeupHookService:
         segment = should_segment(
             runner_settings.proactive_segment, self._platform_name_of(key)
         )
-        stream = StreamBuffer(self._send, key, segment=segment)
+        meme = meme_bridge.bridge_for(self._context)
+        stream = StreamBuffer(
+            self._send,
+            key,
+            segment=segment,
+            meme=meme,
+            send_image=lambda image: self._send_image(key, image),
+        )
         echo = runner_mod.ProgressEcho(enabled=runner_settings.echo_events)
         turn_timeout = max(5.0, float(runner_settings.turn_timeout_sec))
         deadline = time.monotonic() + turn_timeout
@@ -943,6 +955,7 @@ class WakeupHookService:
         if timed_out:
             await stream.send_now("⚠️ 未能等到 cron 回合结束，以上是已收到的内容。")
         await stream.flush()
+        await stream.send_memes()
         if stream.messages:
             logger.info(
                 "%s: 已把 cron 回合的回复转发到群 %s（%d %s / %d 字，stopReason=%s）",
@@ -972,6 +985,19 @@ class WakeupHookService:
         except Exception as exc:  # noqa: BLE001 - 发送失败不该拖垮转发任务
             logger.warning(
                 "%s: 主动发送到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
+            )
+            return False
+
+    async def _send_image(self, unified_msg_origin: str, image: Any) -> bool:
+        """把一张表情包主动发到聊天（失败只记日志）。"""
+        if self._send_image_fn is None:
+            logger.info("%s: 没有配置主动发图回调，跳过表情包", LOG_PREFIX)
+            return False
+        try:
+            return bool(await self._send_image_fn(unified_msg_origin, image))
+        except Exception as exc:  # noqa: BLE001 - 发图失败不该拖垮转发任务
+            logger.warning(
+                "%s: 主动发送表情包到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
             )
             return False
 

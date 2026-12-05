@@ -63,7 +63,7 @@ from .turn_queue import TurnQueue
 PLUGIN_NAME = "astrbot_plugin_0528_v2"
 
 #: 插件版本（与 metadata.yaml 的 version 保持一致）。
-PLUGIN_VERSION = "v0.7.0"
+PLUGIN_VERSION = "v0.7.1"
 
 #: 日志前缀。
 LOG_PREFIX = prerequisite_mod.LOG_PREFIX
@@ -461,6 +461,8 @@ class Plugin0528V2(Star):
             send_text=self._send_to_chat,
             platform_name=self._platform_name,
             dashboard_base_provider=self._dashboard_base,
+            context=self.context,
+            send_image=self._send_image_to_chat,
         )
         #: 最近一次手动写入 / 移除 alkaid0 cron 钩子的结果（面板与状态命令展示）。
         self._hook_sync_note = ""
@@ -471,6 +473,8 @@ class Plugin0528V2(Star):
             settings_provider=self._settings,
             send_text=self._send_to_chat,
             platform_name=self._platform_name,
+            context=self.context,
+            send_image=self._send_image_to_chat,
         )
 
     # ------------------------------------------------------------ 生命周期
@@ -878,6 +882,27 @@ class Plugin0528V2(Star):
         except Exception as exc:  # noqa: BLE001 - 平台不支持 / 会话失效都只记日志
             logger.warning(
                 "%s: 主动发消息到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
+            )
+            return False
+        return bool(sent)
+
+    async def _send_image_to_chat(
+        self, unified_msg_origin: str, image: Any
+    ) -> bool:
+        """主动往聊天里发一张图片（cron 主动回合的表情包用）。"""
+        try:
+            if prime_qq_official_scene(self.context, unified_msg_origin):
+                logger.info(
+                    "%s: 已把会话场景补进 QQ 官方适配器（%s）",
+                    LOG_PREFIX,
+                    unified_msg_origin,
+                )
+            sent = await self.context.send_message(
+                unified_msg_origin, MessageChain([image])
+            )
+        except Exception as exc:  # noqa: BLE001 - 平台不支持 / 会话失效都只记日志
+            logger.warning(
+                "%s: 主动发图片到 %s 失败：%s", LOG_PREFIX, unified_msg_origin, exc
             )
             return False
         return bool(sent)
